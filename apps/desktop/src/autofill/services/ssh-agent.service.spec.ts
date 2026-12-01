@@ -870,9 +870,8 @@ describe("SshAgentService – sign request authorization", () => {
     expect(mockSignRequestResponse).toHaveBeenCalledWith(REQUEST_ID, true);
   });
 
-  // Defense in depth: the agent cannot currently report a forwarded request without a fingerprint,
-  // so this state is unreachable from the native layer. It is asserted anyway because the guard is
-  // what stops a missing fingerprint from caching an approval that would cover every host.
+  // The agent omits the fingerprint for a forwarded request whose data isn't a user authentication
+  // for the bound session. Caching it would cover every host.
   it("RememberUntilLock: forwarded without host fingerprint always prompts", async () => {
     promptBehaviorSubject.next(SshAgentPromptType.RememberUntilLock);
 
@@ -884,6 +883,21 @@ describe("SshAgentService – sign request authorization", () => {
     mockSignRequestResponse.mockClear();
 
     // Second forwarded request with no fingerprint — cannot cache, must prompt again
+    sendSignRequest(true, undefined);
+    await flush();
+
+    expect(mockDialogOpen).toHaveBeenCalledTimes(1);
+    expect(mockSignRequestResponse).toHaveBeenCalledWith(REQUEST_ID, true);
+  });
+
+  it("RememberUntilLock: a remembered forwarded approval does not cover an unbound forwarded request", async () => {
+    promptBehaviorSubject.next(SshAgentPromptType.RememberUntilLock);
+    sendSignRequest(true, "SHA256:fp-server1");
+    await flush();
+    mockDialogOpen.mockClear();
+    mockSignRequestResponse.mockClear();
+
+    // The agent couldn't tie this request's data to the bound host, so it sends no fingerprint.
     sendSignRequest(true, undefined);
     await flush();
 

@@ -9,8 +9,9 @@ use crate::{authorization::AuthError, crypto::PublicKey};
 pub struct SessionBindContext {
     /// Whether this is an agent forwarding request.
     pub is_forwarding: bool,
-    /// SHA-256 fingerprint of the remote host's public key.
-    pub host_fingerprint: String,
+    /// SHA-256 fingerprint of the latest bound host's public key. `None` when the signed data is
+    /// not a user authentication for that host's session, so it can't be attributed to the host.
+    pub host_fingerprint: Option<String>,
 }
 
 /// Connection-level context for an SSH sign request.

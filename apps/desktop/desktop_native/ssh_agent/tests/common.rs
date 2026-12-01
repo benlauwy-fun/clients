@@ -357,11 +357,38 @@ pub fn framed_session_bind_extension_with_key(
     host_key: &ssh_key::PrivateKey,
     is_forwarding: bool,
 ) -> Vec<u8> {
+    framed_session_bind_extension_with_session(host_key, &TEST_SESSION_ID, is_forwarding)
+}
+
+/// Session id used by session-bind helpers that don't take one.
+pub const TEST_SESSION_ID: [u8; 32] = [0x42u8; 32];
+
+/// Builds a framed EXTENSION message containing a valid session-bind payload for `session_id`,
+/// signed by `host_key`.
+pub fn framed_session_bind_extension_with_session(
+    host_key: &ssh_key::PrivateKey,
+    session_id: &[u8],
+    is_forwarding: bool,
+) -> Vec<u8> {
     framed_session_bind_payload(&make_session_bind_payload(
         host_key,
-        &[0x42u8; 32],
+        session_id,
         is_forwarding,
     ))
+}
+
+/// Builds the data an SSH client signs for a `publickey` user authentication request.
+pub fn userauth_request(session_id: &[u8], key_blob: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    write_ssh_string(&mut data, session_id);
+    data.push(50u8); // SSH_MSG_USERAUTH_REQUEST
+    write_ssh_string(&mut data, b"git");
+    write_ssh_string(&mut data, b"ssh-connection");
+    write_ssh_string(&mut data, b"publickey");
+    data.push(1u8);
+    write_ssh_string(&mut data, b"ssh-ed25519");
+    write_ssh_string(&mut data, key_blob);
+    data
 }
 
 /// Generates a random ECDSA host key on `curve`.

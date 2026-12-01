@@ -214,6 +214,31 @@ pub(crate) mod test_common {
         buf.extend_from_slice(data);
     }
 
+    /// The data an SSH client signs for a `publickey` user authentication request, or for
+    /// `publickey-hostbound-v00@openssh.com` when `server_host_key` is given.
+    pub(crate) fn make_userauth_request(
+        session_id: &[u8],
+        key_blob: &[u8],
+        server_host_key: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut data = Vec::new();
+        write_ssh_string(&mut data, session_id);
+        data.push(50u8); // SSH_MSG_USERAUTH_REQUEST
+        write_ssh_string(&mut data, b"user");
+        write_ssh_string(&mut data, b"ssh-connection");
+        match server_host_key {
+            None => write_ssh_string(&mut data, b"publickey"),
+            Some(_) => write_ssh_string(&mut data, b"publickey-hostbound-v00@openssh.com"),
+        }
+        data.push(1u8);
+        write_ssh_string(&mut data, b"ssh-ed25519");
+        write_ssh_string(&mut data, key_blob);
+        if let Some(host_key) = server_host_key {
+            write_ssh_string(&mut data, host_key);
+        }
+        data
+    }
+
     pub(crate) fn make_session_bind_payload_ed25519(
         keypair: &Ed25519Keypair,
         session_id: &[u8],

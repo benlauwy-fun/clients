@@ -6,13 +6,29 @@ use signature::Verifier as _;
 use ssh_key::{public::KeyData, Algorithm, HashAlg, Signature};
 use tracing::{info, warn};
 
-use super::protocol::{read_ssh_string, RSA_SHA2_256, RSA_SHA2_512};
+use super::protocol::{parse_userauth_request, read_ssh_string, RSA_SHA2_256, RSA_SHA2_512};
+
+/// Maximum number of binds recorded per connection, matching OpenSSH's `AGENT_MAX_SESSION_IDS`.
+const MAX_SESSION_BINDS: usize = 16;
+
+/// Maximum session id length, matching OpenSSH's `AGENT_MAX_SID_LEN`. Session ids are exchange
+/// hash outputs (at most 64 bytes today).
+const MAX_SESSION_ID_LEN: usize = 128;
+
+/// One accepted `session-bind@openssh.com` message.
+#[derive(Debug)]
+struct SessionBind {
+    host_key: KeyData,
+    session_id: Vec<u8>,
+    is_forwarding: bool,
+}
 
 /// Session-Bind state for one connection.
 #[derive(Debug, Default)]
 pub(super) struct SessionBindState {
     pub is_forwarding: bool,
     pub host_fingerprint: String,
+    binds: Vec<SessionBind>,
 }
 
 impl SessionBindState {
@@ -24,9 +40,35 @@ impl SessionBindState {
         self.try_update(payload).is_some()
     }
 
+    /// Whether `data` is an SSH `publickey` user authentication request, made with the key
+    /// `key_blob`, for the session of the latest accepted bind.
+    ///
+    /// Only such data is tied to the bound host. Anything else (a different session, an `SSHSIG`
+    /// signature, arbitrary bytes) may be used anywhere and must not be labelled with the host.
+    pub(super) fn is_bound_to_latest_session(&self, data: &[u8], key_blob: &[u8]) -> bool {
+        let Some(latest) = self.binds.last() else {
+            return false;
+        };
+        let Some(request) = parse_userauth_request(data) else {
+            return false;
+        };
+        if request.session_id != latest.session_id.as_slice() || request.key_blob != key_blob {
+            return false;
+        }
+        match request.server_host_key {
+            None => true,
+            Some(host_key) => ssh_key::PublicKey::from_bytes(host_key)
+                .is_ok_and(|key| *key.key_data() == latest.host_key),
+        }
+    }
+
     fn try_update(&mut self, payload: &[u8]) -> Option<()> {
         let (hostkey_bytes, rest) = read_ssh_string(payload)?;
         let (session_id, rest) = read_ssh_string(rest)?;
+        if session_id.len() > MAX_SESSION_ID_LEN {
+            warn!("session-bind session id too long");
+            return None;
+        }
         let (sig_outer, rest) = read_ssh_string(rest)?;
 
         // The forwarding flag is a required SSH `boolean` (RFC 4251 §5): zero is false, and any
@@ -69,6 +111,32 @@ impl SessionBindState {
             is_forwarding,
             "verified"
         );
+
+        // Keep the list of binds as OpenSSH's agent does: once a connection is bound for
+        // authentication (not forwarding) it can't be rebound, and a session id can't move to a
+        // different host key.
+        for bind in &self.binds {
+            if !bind.is_forwarding {
+                warn!("session-bind after a bind for authentication");
+                return None;
+            }
+            if bind.session_id == session_id {
+                if bind.host_key == *pub_key.key_data() {
+                    return Some(());
+                }
+                warn!("session-bind session id already bound to a different host key");
+                return None;
+            }
+        }
+        if self.binds.len() >= MAX_SESSION_BINDS {
+            warn!("session-bind exceeds the maximum number of binds");
+            return None;
+        }
+        self.binds.push(SessionBind {
+            host_key: pub_key.key_data().clone(),
+            session_id: session_id.to_vec(),
+            is_forwarding,
+        });
 
         // subsequent session bind extensions can't unset is_forwarding
         if is_forwarding {
@@ -158,11 +226,11 @@ mod tests {
         EcdsaCurve,
     };
 
-    use super::SessionBindState;
+    use super::{SessionBindState, MAX_SESSION_ID_LEN};
     use crate::server::test_common::{
         make_session_bind_payload_ecdsa, make_session_bind_payload_ed25519,
         make_session_bind_payload_host_certificate, make_session_bind_payload_rsa,
-        make_session_bind_payload_unsupported_host_key, write_ssh_string,
+        make_session_bind_payload_unsupported_host_key, make_userauth_request, write_ssh_string,
     };
 
     fn apply(payload: &[u8]) -> Option<SessionBindState> {
@@ -251,6 +319,186 @@ mod tests {
         let keypair = RsaKeypair::random(&mut OsRng, 2048).unwrap();
         let payload = make_session_bind_payload_rsa(&keypair, "rsa-sha2-999", &[0x42u8; 32], false);
         assert!(apply(&payload).is_none());
+    }
+
+    fn bind(state: &mut SessionBindState, keypair: &Ed25519Keypair, sid: u8, fwd: bool) -> bool {
+        state.parse_and_verify(&make_session_bind_payload_ed25519(keypair, &[sid; 32], fwd))
+    }
+
+    fn host_key_bytes(keypair: &Ed25519Keypair) -> Vec<u8> {
+        ssh_key::PrivateKey::new(KeypairData::Ed25519(keypair.clone()), "")
+            .unwrap()
+            .public_key()
+            .to_bytes()
+            .unwrap()
+    }
+
+    #[test]
+    fn rebind_after_non_forwarding_bind_is_rejected() {
+        let mut state = SessionBindState::default();
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            1,
+            false
+        ));
+        let fingerprint = state.host_fingerprint.clone();
+
+        assert!(!bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            2,
+            true
+        ));
+        assert_eq!(state.host_fingerprint, fingerprint);
+    }
+
+    #[test]
+    fn same_session_id_with_different_host_key_is_rejected() {
+        let mut state = SessionBindState::default();
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            1,
+            true
+        ));
+        assert!(!bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            1,
+            true
+        ));
+    }
+
+    #[test]
+    fn repeated_identical_bind_is_accepted() {
+        let keypair = Ed25519Keypair::random(&mut OsRng);
+        let mut state = SessionBindState::default();
+        assert!(bind(&mut state, &keypair, 1, true));
+        assert!(bind(&mut state, &keypair, 1, true));
+    }
+
+    #[test]
+    fn binds_beyond_the_maximum_are_rejected() {
+        let mut state = SessionBindState::default();
+        for sid in 0..16u8 {
+            assert!(bind(
+                &mut state,
+                &Ed25519Keypair::random(&mut OsRng),
+                sid,
+                true
+            ));
+        }
+        assert!(!bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            16,
+            true
+        ));
+    }
+
+    #[test]
+    fn repeated_bind_is_accepted_at_the_maximum() {
+        let mut state = SessionBindState::default();
+        let keypairs: Vec<_> = (0..16)
+            .map(|_| Ed25519Keypair::random(&mut OsRng))
+            .collect();
+        for (sid, keypair) in (0u8..).zip(&keypairs) {
+            assert!(bind(&mut state, keypair, sid, true));
+        }
+        assert!(bind(&mut state, &keypairs[3], 3, true));
+    }
+
+    #[test]
+    fn oversized_session_id_is_rejected() {
+        let keypair = Ed25519Keypair::random(&mut OsRng);
+        let mut state = SessionBindState::default();
+        assert!(state.parse_and_verify(&make_session_bind_payload_ed25519(
+            &keypair,
+            &[0x01u8; MAX_SESSION_ID_LEN],
+            true
+        )));
+        assert!(!state.parse_and_verify(&make_session_bind_payload_ed25519(
+            &keypair,
+            &[0x02u8; MAX_SESSION_ID_LEN + 1],
+            true
+        )));
+        assert_eq!(state.binds.len(), 1);
+    }
+
+    #[test]
+    fn userauth_for_latest_session_is_bound() {
+        let mut state = SessionBindState::default();
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            1,
+            true
+        ));
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            2,
+            true
+        ));
+
+        let data = make_userauth_request(&[2; 32], b"key", None);
+        assert!(state.is_bound_to_latest_session(&data, b"key"));
+    }
+
+    #[test]
+    fn userauth_for_other_session_or_key_is_not_bound() {
+        let mut state = SessionBindState::default();
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            1,
+            true
+        ));
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            2,
+            true
+        ));
+
+        let earlier = make_userauth_request(&[1; 32], b"key", None);
+        assert!(!state.is_bound_to_latest_session(&earlier, b"key"));
+        let unknown = make_userauth_request(&[3; 32], b"key", None);
+        assert!(!state.is_bound_to_latest_session(&unknown, b"key"));
+        let latest = make_userauth_request(&[2; 32], b"key", None);
+        assert!(!state.is_bound_to_latest_session(&latest, b"other key"));
+    }
+
+    #[test]
+    fn non_userauth_data_is_not_bound() {
+        let mut state = SessionBindState::default();
+        assert!(bind(
+            &mut state,
+            &Ed25519Keypair::random(&mut OsRng),
+            1,
+            true
+        ));
+        assert!(!state.is_bound_to_latest_session(b"SSHSIG data", b"key"));
+    }
+
+    #[test]
+    fn no_bind_means_not_bound() {
+        let data = make_userauth_request(&[1; 32], b"key", None);
+        assert!(!SessionBindState::default().is_bound_to_latest_session(&data, b"key"));
+    }
+
+    #[test]
+    fn hostbound_userauth_must_name_the_latest_host_key() {
+        let host = Ed25519Keypair::random(&mut OsRng);
+        let other = Ed25519Keypair::random(&mut OsRng);
+        let mut state = SessionBindState::default();
+        assert!(bind(&mut state, &host, 1, true));
+
+        let matching = make_userauth_request(&[1; 32], b"key", Some(&host_key_bytes(&host)));
+        assert!(state.is_bound_to_latest_session(&matching, b"key"));
+        let mismatched = make_userauth_request(&[1; 32], b"key", Some(&host_key_bytes(&other)));
+        assert!(!state.is_bound_to_latest_session(&mismatched, b"key"));
     }
 
     #[test]
@@ -791,7 +1039,7 @@ mod tests {
         let keypair_b = Ed25519Keypair::random(&mut OsRng);
         let mut state = SessionBindState::default();
 
-        let payload_a = make_session_bind_payload_ed25519(&keypair_a, &[0x01u8; 32], false);
+        let payload_a = make_session_bind_payload_ed25519(&keypair_a, &[0x01u8; 32], true);
         assert!(state.parse_and_verify(&payload_a));
         let fingerprint_a = state.host_fingerprint.clone();
         assert!(!fingerprint_a.is_empty());

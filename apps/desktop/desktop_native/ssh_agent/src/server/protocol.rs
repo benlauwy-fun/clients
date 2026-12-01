@@ -139,6 +139,59 @@ pub(super) fn read_ssh_string(data: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&data[4..4 + len], &data[4 + len..]))
 }
 
+/// `SSH_MSG_USERAUTH_REQUEST` (RFC 4252 §5).
+const SSH_MSG_USERAUTH_REQUEST: u8 = 50;
+const USERAUTH_METHOD_PUBLICKEY: &[u8] = b"publickey";
+const USERAUTH_METHOD_PUBLICKEY_HOSTBOUND: &[u8] = b"publickey-hostbound-v00@openssh.com";
+
+/// The fields of an SSH `publickey` user authentication request that tie it to a session.
+pub(super) struct UserauthRequest<'a> {
+    pub session_id: &'a [u8],
+    pub key_blob: &'a [u8],
+    /// The server host key, present for `publickey-hostbound-v00@openssh.com`.
+    pub server_host_key: Option<&'a [u8]>,
+}
+
+/// Parses sign request data as the to-be-signed blob of an SSH `publickey` user authentication
+/// request (RFC 4252 §7, and OpenSSH's `publickey-hostbound-v00@openssh.com` in PROTOCOL).
+///
+/// Returns `None` if the data is anything else.
+pub(super) fn parse_userauth_request(data: &[u8]) -> Option<UserauthRequest<'_>> {
+    let (session_id, rest) = read_ssh_string(data)?;
+    let (&msg_type, rest) = rest.split_first()?;
+    if msg_type != SSH_MSG_USERAUTH_REQUEST {
+        return None;
+    }
+    let (_user, rest) = read_ssh_string(rest)?;
+    let (_service, rest) = read_ssh_string(rest)?;
+    let (method, rest) = read_ssh_string(rest)?;
+    let hostbound = match method {
+        USERAUTH_METHOD_PUBLICKEY => false,
+        USERAUTH_METHOD_PUBLICKEY_HOSTBOUND => true,
+        _ => return None,
+    };
+    let (&has_signature, rest) = rest.split_first()?;
+    if has_signature == 0 {
+        return None;
+    }
+    let (_alg, rest) = read_ssh_string(rest)?;
+    let (key_blob, rest) = read_ssh_string(rest)?;
+    let (server_host_key, rest) = if hostbound {
+        let (host_key, rest) = read_ssh_string(rest)?;
+        (Some(host_key), rest)
+    } else {
+        (None, rest)
+    };
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(UserauthRequest {
+        session_id,
+        key_blob,
+        server_host_key,
+    })
+}
+
 /// Builds an SSH `AGENT_IDENTITIES_ANSWER` message from a list of public keys and names.
 pub(super) fn build_identities_answer(keys: Vec<(PublicKey, String)>) -> Vec<u8> {
     let mut msg = Vec::new();
@@ -613,6 +666,38 @@ mod tests {
                 as usize;
         let sig_bytes = &msg[sig_len_offset + 4..sig_len_offset + 4 + sig_len];
         assert_eq!(sig_bytes, sig.as_bytes());
+    }
+
+    #[test]
+    fn parse_userauth_request_publickey_returns_fields() {
+        let data = crate::server::test_common::make_userauth_request(b"sid", b"key", None);
+        let request = parse_userauth_request(&data).unwrap();
+        assert_eq!(request.session_id, b"sid");
+        assert_eq!(request.key_blob, b"key");
+        assert!(request.server_host_key.is_none());
+    }
+
+    #[test]
+    fn parse_userauth_request_hostbound_returns_host_key() {
+        let data = crate::server::test_common::make_userauth_request(b"sid", b"key", Some(b"hk"));
+        let request = parse_userauth_request(&data).unwrap();
+        assert_eq!(request.server_host_key, Some(&b"hk"[..]));
+    }
+
+    #[test]
+    fn parse_userauth_request_rejects_other_data() {
+        let valid = crate::server::test_common::make_userauth_request(b"sid", b"key", None);
+
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert!(parse_userauth_request(&trailing).is_none());
+        assert!(parse_userauth_request(&valid[..valid.len() - 1]).is_none());
+        assert!(parse_userauth_request(b"SSHSIG").is_none());
+        assert!(parse_userauth_request(b"").is_none());
+
+        let mut wrong_type = valid;
+        wrong_type[4 + 3] = 51;
+        assert!(parse_userauth_request(&wrong_type).is_none());
     }
 
     #[test]
