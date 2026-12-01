@@ -19946,7 +19946,7 @@
     "message": "This access rule will apply to all selected shared folders."
   },
   "pamAccessRuleHiddenSharedFoldersHint": {
-    "message": "This access rule also applies to $COUNT$ shared folders you can't view. Saving keeps them.",
+    "message": "Shared folders you can't view on this access rule: $COUNT$. Saving keeps them.",
     "placeholders": {
       "count": {
         "content": "$1",
