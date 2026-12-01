@@ -140,6 +140,62 @@ describe("LoginUriView", () => {
   });
 
   describe("uri matching", () => {
+    describe.each([UriMatchStrategy.Domain, UriMatchStrategy.Host])(
+      "app URIs using match strategy %s",
+      (matchStrategy) => {
+        it.each([
+          ["androidapp://com.initech.app", "https://initech.app/"],
+          ["androidapp://com.initech.app", "https://com.initech.app/"],
+          ["androidapp://com.initech.app", "initech.app"],
+          ["iosapp://com.initech.app", "https://initech.app/login"],
+          ["iosapp://com.initech.app", "https://com.initech.app/"],
+        ])("does not match saved app URI %s against website %s", (savedUri, targetUri) => {
+          const uri = uriFactory(matchStrategy, savedUri);
+          expect(uri.matchesUri(targetUri, exampleUris.noEquivalentDomains())).toBe(false);
+        });
+
+        it("does not match a saved app URI through equivalent domains", () => {
+          const uri = uriFactory(matchStrategy, "androidapp://com.initech.app");
+          expect(uri.matchesUri("https://initech.app/", new Set(["initech.app"]))).toBe(false);
+        });
+
+        it("does not match a saved website against an app URI target", () => {
+          const uri = uriFactory(matchStrategy, "https://initech.app");
+          expect(
+            uri.matchesUri("androidapp://com.initech.app", exampleUris.noEquivalentDomains()),
+          ).toBe(false);
+        });
+
+        it("does not match a different app URI with the same base domain", () => {
+          const uri = uriFactory(matchStrategy, "androidapp://com.initech.app");
+          expect(
+            uri.matchesUri("androidapp://org.initech.app", exampleUris.noEquivalentDomains()),
+          ).toBe(false);
+        });
+
+        it("does not match an app URI with a different scheme", () => {
+          const uri = uriFactory(matchStrategy, "androidapp://com.initech.app");
+          expect(
+            uri.matchesUri("iosapp://com.initech.app", exampleUris.noEquivalentDomains()),
+          ).toBe(false);
+        });
+
+        it("matches an identical app URI", () => {
+          const uri = uriFactory(matchStrategy, "androidapp://com.initech.app");
+          expect(
+            uri.matchesUri("androidapp://com.initech.app", exampleUris.noEquivalentDomains()),
+          ).toBe(true);
+        });
+
+        it("still matches website URIs", () => {
+          const uri = uriFactory(matchStrategy, "https://initech.app");
+          expect(
+            uri.matchesUri("https://initech.app/login", exampleUris.noEquivalentDomains()),
+          ).toBe(true);
+        });
+      },
+    );
+
     describe("using domain matching", () => {
       it("matches the same domain", () => {
         const uri = uriFactory(UriMatchStrategy.Domain, exampleUris.standard);
