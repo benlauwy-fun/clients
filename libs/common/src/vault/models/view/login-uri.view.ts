@@ -9,6 +9,13 @@ import { SafeUrls, UrlType } from "../../../platform/misc/safe-urls";
 import { Utils } from "../../../platform/misc/utils";
 import { LoginUri } from "../domain/login-uri";
 
+const APP_URI_SCHEMES = ["androidapp://", "iosapp://"];
+
+function isAppUri(uri: string): boolean {
+  const lower = uri.trim().toLowerCase();
+  return APP_URI_SCHEMES.some((scheme) => lower.startsWith(scheme));
+}
+
 export class LoginUriView implements View {
   match?: UriMatchStrategySetting;
 
@@ -158,6 +165,15 @@ export class LoginUriView implements View {
     // This is useful in scenarios when the cipher should be matched to rely other information other than autofill.
     if (overrideNeverMatchStrategy && matchType === UriMatchStrategy.Never) {
       matchType = UriMatchStrategy.Domain;
+    }
+
+    // App URIs (androidapp://, iosapp://) are package or bundle identifiers, not web hosts,
+    // so Domain and Host matching only accept an identical app URI.
+    if (
+      (matchType === UriMatchStrategy.Domain || matchType === UriMatchStrategy.Host) &&
+      (isAppUri(this.uri) || isAppUri(targetUri))
+    ) {
+      return this.uri.trim() === targetUri.trim();
     }
 
     const targetDomain = Utils.getDomain(targetUri);
