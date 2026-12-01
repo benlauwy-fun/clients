@@ -1,4 +1,9 @@
 import {
+  MAX_DEEP_QUERY_RECURSION_DEPTH,
+  SHADOW_ROOT_CANDIDATE_NODE_NAMES,
+} from "@bitwarden/common/autofill/constants";
+
+import {
   InlineMenuElementPosition,
   InlineMenuPosition,
 } from "../../../background/abstractions/overlay.background";
@@ -33,6 +38,12 @@ const experienceValidationBackoffThresholds = {
 
 type BackoffCheckType = keyof typeof experienceValidationBackoffThresholds;
 
+/**
+ * Window within which repeated top-layer refreshes count once toward the backoff, since a
+ * single page `toggle` can reach the refresh through more than one listener.
+ */
+const topLayerRefreshCountDebounceMs = 50;
+
 export class AutofillInlineMenuContentService implements AutofillInlineMenuContentServiceInterface {
   private readonly sendExtensionMessage = sendExtensionMessage;
   private readonly generateRandomCustomElementName = generateRandomCustomElementName;
@@ -65,6 +76,9 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
   private mutationObserverIterationsResetTimeout: number | NodeJS.Timeout | null = null;
   private handlePersistentLastChildOverrideTimeout: number | NodeJS.Timeout | null = null;
   private lastElementOverrides: WeakMap<Element, number> = new WeakMap();
+  private inlineMenuElementContainers: WeakMap<HTMLElement, HTMLElement> = new WeakMap();
+  private shadowRootTopLayerCandidates: WeakSet<Element> = new WeakSet();
+  private lastCountedTopLayerRefresh = 0;
   private readonly customElementDefaultStyles: Partial<CSSStyleDeclaration> = {
     all: "initial",
     position: "fixed",
@@ -241,6 +255,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
       this.appendInlineMenuElementToDom(this.buttonElement);
       this.updateInlineMenuElementIsVisibleStatus(AutofillOverlayElement.Button, true);
       this.buttonElement.showPopover();
+      this.observeShadowRootTopLayerCandidates();
     }
   }
 
@@ -257,6 +272,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
       this.appendInlineMenuElementToDom(this.listElement);
       this.updateInlineMenuElementIsVisibleStatus(AutofillOverlayElement.List, true);
       this.listElement.showPopover();
+      this.observeShadowRootTopLayerCandidates();
     }
   }
 
@@ -287,6 +303,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
     const containerElement = this.getInlineMenuContainerElement();
     this.observeContainerElement(containerElement);
     containerElement.appendChild(element);
+    this.inlineMenuElementContainers.set(element, containerElement);
   }
 
   /**
@@ -328,6 +345,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
     if (this.isFirefoxBrowser) {
       this.buttonElement = globalThis.document.createElement("div");
       this.buttonElement.setAttribute("popover", "manual");
+      this.buttonElement.addEventListener("toggle", this.handleInlineMenuElementToggle);
       this.buttonIframe = new AutofillInlineMenuButtonIframe(this.buttonElement);
 
       return this.buttonElement;
@@ -347,6 +365,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
 
     this.buttonElement = globalThis.document.createElement(customElementName);
     this.buttonElement.setAttribute("popover", "manual");
+    this.buttonElement.addEventListener("toggle", this.handleInlineMenuElementToggle);
     return this.buttonElement;
   }
 
@@ -358,6 +377,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
     if (this.isFirefoxBrowser) {
       this.listElement = globalThis.document.createElement("div");
       this.listElement.setAttribute("popover", "manual");
+      this.listElement.addEventListener("toggle", this.handleInlineMenuElementToggle);
       this.listIframe = new AutofillInlineMenuListIframe(this.listElement);
 
       return this.listElement;
@@ -377,6 +397,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
 
     this.listElement = globalThis.document.createElement(customElementName);
     this.listElement.setAttribute("popover", "manual");
+    this.listElement.addEventListener("toggle", this.handleInlineMenuElementToggle);
     return this.listElement;
   }
 
@@ -574,13 +595,159 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
       ":popover-open",
       ...(includeCandidates ? ["[popover], dialog"] : []),
     ].join(",");
-    const topLayerItems = globalThis.document.querySelectorAll(selector);
+    const topLayerItems = [
+      ...globalThis.document.querySelectorAll(selector),
+      ...this.queryShadowRoots(selector),
+    ];
 
     // Exclude the inline menu by element identity rather than by tag name: Firefox renders
     // the menu containers as plain `div` elements, so a tag name exclusion would also
     // exclude every page `div` popover.
-    return Array.from(topLayerItems).filter((element) => !this.isElementInlineMenu(element));
+    return topLayerItems.filter((element) => !this.isElementInlineMenu(element));
   };
+
+  /**
+   * Queries every open and closed shadow root in the page for elements matching the selector.
+   * `document.querySelectorAll` does not pierce shadow roots, so a page can otherwise open a
+   * popover or modal from within a shadow root that the top-layer checks never see.
+   *
+   * @param selector - The selector to query each shadow root with
+   */
+  private queryShadowRoots(selector: string): Element[] {
+    const matches: Element[] = [];
+    for (const shadowRoot of this.getPageShadowRoots(globalThis.document)) {
+      matches.push(...shadowRoot.querySelectorAll(selector));
+    }
+
+    return matches;
+  }
+
+  /**
+   * Recursively collects the shadow roots within the passed root, excluding those of the
+   * inline menu elements.
+   *
+   * @param root - The root to search for shadow roots
+   * @param depth - The current recursion depth
+   */
+  private getPageShadowRoots(root: Document | ShadowRoot, depth = 0): ShadowRoot[] {
+    if (depth >= MAX_DEEP_QUERY_RECURSION_DEPTH) {
+      return [];
+    }
+
+    const shadowRoots: ShadowRoot[] = [];
+    for (const element of root.querySelectorAll("*")) {
+      if (this.isElementInlineMenu(element)) {
+        continue;
+      }
+
+      const shadowRoot = this.getShadowRoot(element);
+      if (shadowRoot) {
+        shadowRoots.push(shadowRoot, ...this.getPageShadowRoots(shadowRoot, depth + 1));
+      }
+    }
+
+    return shadowRoots;
+  }
+
+  /**
+   * Returns the open or closed shadow root of the passed element, if any.
+   *
+   * @param element - The element to get the shadow root of
+   */
+  private getShadowRoot(element: Element): ShadowRoot | null {
+    if (element.shadowRoot) {
+      return element.shadowRoot;
+    }
+
+    const canHostShadowRoot =
+      SHADOW_ROOT_CANDIDATE_NODE_NAMES.has(element.nodeName) || element.nodeName.includes("-");
+    if (!canHostShadowRoot) {
+      return null;
+    }
+
+    const extensionDomApi = (globalThis.chrome as any)?.dom;
+    if (extensionDomApi?.openOrClosedShadowRoot) {
+      try {
+        return extensionDomApi.openOrClosedShadowRoot(element) ?? null;
+      } catch {
+        return null;
+      }
+    }
+
+    // Firefox-specific equivalent of `openOrClosedShadowRoot`
+    return (element as any).openOrClosedShadowRoot ?? null;
+  }
+
+  /**
+   * Listens for `toggle` events on popovers and dialogs within shadow roots, which the page
+   * mutation observers may not reach, so the inline menu is re-promoted above them when they open.
+   */
+  private observeShadowRootTopLayerCandidates() {
+    for (const element of this.queryShadowRoots("[popover], dialog")) {
+      if (this.isElementInlineMenu(element) || this.shadowRootTopLayerCandidates.has(element)) {
+        continue;
+      }
+
+      this.shadowRootTopLayerCandidates.add(element);
+      element.addEventListener("toggle", this.handleShadowRootTopLayerCandidateToggle);
+    }
+  }
+
+  private handleShadowRootTopLayerCandidateToggle = (event: Event) => {
+    if ((event as ToggleEvent).newState === "open") {
+      // Matches the delay used for light DOM candidates, so the refresh runs after the toggle completes
+      globalThis.setTimeout(this.refreshTopLayerPosition, 100);
+    }
+  };
+
+  /**
+   * Handles `toggle` events on the inline menu elements. A page script can close the menu
+   * popover with `hidePopover()` or move the element elsewhere, which takes it out of the
+   * top layer while it stays rendered and clickable.
+   */
+  private handleInlineMenuElementToggle = () => {
+    this.verifyInlineMenuElementsPlacement();
+  };
+
+  /**
+   * Closes the inline menu if either inline menu element is attached to the page but is not an
+   * open popover in the container it was appended to.
+   *
+   * @returns whether the inline menu elements are correctly placed
+   */
+  private verifyInlineMenuElementsPlacement(): boolean {
+    if (
+      this.isInlineMenuElementMisplaced(this.buttonElement) ||
+      this.isInlineMenuElementMisplaced(this.listElement)
+    ) {
+      this.closeInlineMenu();
+      return false;
+    }
+
+    return true;
+  }
+
+  private isInlineMenuElementMisplaced(element?: HTMLElement): boolean {
+    if (!element?.isConnected) {
+      return false;
+    }
+
+    const expectedContainer = this.inlineMenuElementContainers.get(element);
+    if (expectedContainer && element.parentElement !== expectedContainer) {
+      return true;
+    }
+
+    return element.hasAttribute("popover") && !this.isPopoverOpen(element);
+  }
+
+  private isPopoverOpen(element: HTMLElement): boolean {
+    try {
+      return element.matches(":popover-open");
+    } catch {
+      // Environments without `:popover-open` support cannot verify the popover state
+      return true;
+    }
+  }
 
   /**
    * Internally track owned injected experience refreshes as a side-effect
@@ -643,6 +810,12 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
     return true;
   };
 
+  private reshowPopover(element: HTMLElement) {
+    if (element.isConnected && element.hasAttribute("popover") && !this.isPopoverOpen(element)) {
+      element.showPopover();
+    }
+  }
+
   refreshTopLayerPosition = () => {
     if (!this.inlineMenuEnabled) {
       return;
@@ -658,7 +831,12 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
     const buttonRefreshed = this.refreshPopoverTopLayerPosition(this.buttonElement);
     const listRefreshed = this.refreshPopoverTopLayerPosition(this.listElement);
 
-    if (buttonRefreshed || listRefreshed) {
+    const now = Date.now();
+    if (
+      (buttonRefreshed || listRefreshed) &&
+      now - this.lastCountedTopLayerRefresh >= topLayerRefreshCountDebounceMs
+    ) {
+      this.lastCountedTopLayerRefresh = now;
       this.checkAndUpdateRefreshCount("topLayer");
     }
   };
@@ -705,7 +883,7 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
       return;
     }
 
-    if (!this.buttonElement) {
+    if (!this.buttonElement || !this.verifyInlineMenuElementsPlacement()) {
       return;
     }
 
@@ -748,6 +926,8 @@ export class AutofillInlineMenuContentService implements AutofillInlineMenuConte
         return;
       }
       containerElement.insertBefore(this.buttonElement, this.listElement);
+      // Moving the element removes it from the top layer, so it must be shown again
+      this.reshowPopover(this.buttonElement);
       return;
     }
 

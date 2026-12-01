@@ -1996,6 +1996,104 @@ describe("AutofillInlineMenuList", () => {
     });
   });
 
+  describe("refusing fill clicks while the list is obscured", () => {
+    let visibilityCallback: (entries: Partial<IntersectionObserverEntry>[]) => void;
+    const originalIntersectionObserver = globalThis.IntersectionObserver;
+    const originalIntersectionObserverEntry = globalThis.IntersectionObserverEntry;
+    const reportVisibility = (isVisible: boolean) =>
+      visibilityCallback([{ isVisible } as Partial<IntersectionObserverEntry>]);
+    const clickFillCipherButton = () =>
+      autofillInlineMenuList["inlineMenuListContainer"]
+        .querySelector(".fill-cipher-button")
+        .dispatchEvent(new Event("click"));
+    const expectFillCipherPosted = (posted: boolean) => {
+      const fillCalls = (globalThis.parent.postMessage as jest.Mock).mock.calls.filter(
+        ([message]) => message?.command === "fillAutofillInlineMenuCipher",
+      );
+      expect(fillCalls.length > 0).toBe(posted);
+    };
+
+    beforeEach(async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+      class MockIntersectionObserverEntry {}
+      Object.defineProperty(MockIntersectionObserverEntry.prototype, "isVisible", {
+        value: false,
+      });
+      globalThis.IntersectionObserverEntry = MockIntersectionObserverEntry as any;
+      globalThis.IntersectionObserver = jest.fn((callback) => {
+        visibilityCallback = callback;
+        return { observe: jest.fn(), unobserve: jest.fn(), disconnect: jest.fn() };
+      }) as any;
+      postWindowMessage(createInitAutofillInlineMenuListMessageMock({ portKey }));
+      await flushPromises();
+      jest.spyOn(autofillInlineMenuList as any, "isListHovered").mockReturnValue(true);
+    });
+
+    afterEach(() => {
+      globalThis.IntersectionObserver = originalIntersectionObserver;
+      globalThis.IntersectionObserverEntry = originalIntersectionObserverEntry;
+      jest.useRealTimers();
+    });
+
+    it("tracks the list visibility with visibility tracking enabled", () => {
+      expect(globalThis.IntersectionObserver).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ trackVisibility: true }),
+      );
+    });
+
+    it("refuses fill clicks before the list is reported visible", () => {
+      clickFillCipherButton();
+
+      expectFillCipherPosted(false);
+    });
+
+    it("refuses fill clicks when the list is reported obscured", () => {
+      reportVisibility(true);
+      jest.advanceTimersByTime(1000);
+      reportVisibility(false);
+
+      clickFillCipherButton();
+
+      expectFillCipherPosted(false);
+    });
+
+    it("refuses fill clicks when the list has only just become visible", () => {
+      reportVisibility(true);
+      jest.advanceTimersByTime(100);
+
+      clickFillCipherButton();
+
+      expectFillCipherPosted(false);
+    });
+
+    it("allows fill clicks once the list has been visible long enough", () => {
+      reportVisibility(true);
+      jest.advanceTimersByTime(500);
+
+      clickFillCipherButton();
+
+      expectFillCipherPosted(true);
+    });
+
+    it("refuses generated password fill clicks while obscured", async () => {
+      postWindowMessage(
+        createInitAutofillInlineMenuListMessageMock({ generatedPassword, portKey }),
+      );
+      await flushPromises();
+      reportVisibility(false);
+
+      autofillInlineMenuList["passwordGeneratorContainer"]
+        .querySelector(".fill-generated-password-button")
+        .dispatchEvent(new Event("click"));
+
+      expect(globalThis.parent.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ command: "fillGeneratedPassword" }),
+        expectedOrigin,
+      );
+    });
+  });
+
   describe("handleResizeObserver", () => {
     beforeEach(() => {
       postWindowMessage(createInitAutofillInlineMenuListMessageMock({ portKey }));

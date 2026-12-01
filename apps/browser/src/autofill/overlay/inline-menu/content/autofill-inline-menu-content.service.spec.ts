@@ -1584,4 +1584,140 @@ describe("AutofillInlineMenuContentService", () => {
       expect(result).toBe(false);
     });
   });
+
+  describe("shadow root top layer items", () => {
+    beforeEach(() => {
+      jest
+        .spyOn(globalThis.document, "querySelectorAll")
+        .mockImplementation((selector: string) =>
+          selector === "*"
+            ? Document.prototype.querySelectorAll.call(globalThis.document, selector)
+            : ([] as unknown as NodeListOf<Element>),
+        );
+    });
+
+    const createShadowRootPopover = (mode: ShadowRootMode) => {
+      const host = document.createElement("custom-host");
+      const shadowRoot = host.attachShadow({ mode });
+      const popover = document.createElement("div");
+      popover.setAttribute("popover", "manual");
+      shadowRoot.appendChild(popover);
+      document.body.appendChild(host);
+      jest
+        .spyOn(shadowRoot, "querySelectorAll")
+        .mockImplementation(
+          (selector: string) =>
+            (selector === "*" ? [] : [popover]) as unknown as NodeListOf<Element>,
+        );
+      return { host, shadowRoot, popover };
+    };
+
+    it("returns top layer items within open shadow roots", () => {
+      const { popover } = createShadowRootPopover("open");
+
+      expect(autofillInlineMenuContentService.getUnownedTopLayerItems()).toContain(popover);
+    });
+
+    it("returns top layer items within closed shadow roots", () => {
+      const { host, shadowRoot, popover } = createShadowRootPopover("closed");
+      Object.defineProperty(host, "openOrClosedShadowRoot", { value: shadowRoot });
+
+      expect(autofillInlineMenuContentService.getUnownedTopLayerItems()).toContain(popover);
+    });
+
+    it("refreshes the inline menu top layer position when a shadow root popover opens", () => {
+      jest.useFakeTimers();
+      const { popover } = createShadowRootPopover("open");
+      const buttonElement = document.createElement("div");
+      buttonElement.setAttribute("popover", "manual");
+      buttonElement.showPopover = jest.fn();
+      buttonElement.hidePopover = jest.fn();
+      document.body.appendChild(buttonElement);
+      autofillInlineMenuContentService["buttonElement"] = buttonElement;
+
+      autofillInlineMenuContentService["observeShadowRootTopLayerCandidates"]();
+      const toggleEvent = new Event("toggle");
+      Object.defineProperty(toggleEvent, "newState", { value: "open" });
+      popover.dispatchEvent(toggleEvent);
+      jest.advanceTimersByTime(100);
+
+      expect(buttonElement.hidePopover).toHaveBeenCalled();
+      expect(buttonElement.showPopover).toHaveBeenCalled();
+      jest.useRealTimers();
+    });
+
+    it("counts repeated refreshes from a single toggle once toward the backoff", () => {
+      createShadowRootPopover("open");
+      const buttonElement = document.createElement("div");
+      buttonElement.setAttribute("popover", "manual");
+      buttonElement.showPopover = jest.fn();
+      buttonElement.hidePopover = jest.fn();
+      document.body.appendChild(buttonElement);
+      autofillInlineMenuContentService["buttonElement"] = buttonElement;
+      const checkAndUpdateRefreshCountSpy = jest.spyOn(
+        autofillInlineMenuContentService as any,
+        "checkAndUpdateRefreshCount",
+      );
+
+      autofillInlineMenuContentService.refreshTopLayerPosition();
+      autofillInlineMenuContentService.refreshTopLayerPosition();
+
+      expect(buttonElement.showPopover).toHaveBeenCalledTimes(2);
+      expect(checkAndUpdateRefreshCountSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("inline menu element tampering", () => {
+    let buttonElement: HTMLElement;
+    let closeInlineMenuSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      buttonElement = document.createElement("div");
+      buttonElement.setAttribute("popover", "manual");
+      autofillInlineMenuContentService["buttonElement"] = buttonElement;
+      closeInlineMenuSpy = jest.spyOn(autofillInlineMenuContentService as any, "closeInlineMenu");
+      jest
+        .spyOn(autofillInlineMenuContentService as any, "isPopoverOpen")
+        .mockImplementation((element: HTMLElement) => element.dataset.open === "true");
+      buttonElement.dataset.open = "true";
+      autofillInlineMenuContentService["appendInlineMenuElementToDom"](buttonElement);
+    });
+
+    it("keeps the inline menu open when the element is an open popover in its container", () => {
+      autofillInlineMenuContentService["handleInlineMenuElementToggle"]();
+
+      expect(closeInlineMenuSpy).not.toHaveBeenCalled();
+    });
+
+    it("closes the inline menu when a page script hides the menu popover", () => {
+      buttonElement.dataset.open = "false";
+
+      autofillInlineMenuContentService["handleInlineMenuElementToggle"]();
+
+      expect(closeInlineMenuSpy).toHaveBeenCalled();
+    });
+
+    it("closes the inline menu when a page script moves the menu element into another parent", () => {
+      const wrapper = document.createElement("div");
+      wrapper.style.opacity = "0";
+      document.body.appendChild(wrapper);
+      wrapper.appendChild(buttonElement);
+
+      autofillInlineMenuContentService["handleInlineMenuElementToggle"]();
+
+      expect(closeInlineMenuSpy).toHaveBeenCalled();
+    });
+
+    it("listens for toggle events on created inline menu elements", () => {
+      autofillInlineMenuContentService["buttonElement"] = undefined;
+      const addEventListenerSpy = jest.spyOn(HTMLElement.prototype, "addEventListener");
+
+      autofillInlineMenuContentService["createButtonElement"]();
+
+      expect(addEventListenerSpy).toHaveBeenCalledWith(
+        "toggle",
+        autofillInlineMenuContentService["handleInlineMenuElementToggle"],
+      );
+    });
+  });
 });
