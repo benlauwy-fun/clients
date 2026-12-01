@@ -16,11 +16,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     if: ${{ github.event.pull_request.head.ref == 'sdlc/sdk-update' && github.event.pull_request.head.repo.full_name == github.repository }}
+    # The agent reads text written outside this repository (sdk-internal commits), so this job holds no
+    # write token and no OIDC permission. A fix leaves it only as a patch, which the push job vets.
     permissions:
-      id-token: write # Azure OIDC login
       actions: read # claude-code-action track_progress
-      contents: write # push a resolved fix
+      contents: read
       pull-requests: write # sticky comment
+    outputs:
+      has_patch: ${{ steps.patch.outputs.has_patch }}
 
     env:
       _BOT_EMAIL: "178206702+bw-ghapp[bot]@users.noreply.github.com"
@@ -49,41 +52,10 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Log in to Azure
-        if: steps.gate.outputs.skip == 'false'
-        uses: bitwarden/gh-actions/azure-login@main
-        with:
-          subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-          tenant_id: ${{ secrets.AZURE_TENANT_ID }}
-          client_id: ${{ secrets.AZURE_CLIENT_ID }}
-
-      - name: Get Azure Key Vault secrets
-        id: get-kv-secrets
-        if: steps.gate.outputs.skip == 'false'
-        uses: bitwarden/gh-actions/get-keyvault-secrets@main
-        with:
-          keyvault: gh-org-bitwarden
-          secrets: "ANTHROPIC-RESPONSE-API-KEY,BW-GHAPP-ID,BW-GHAPP-KEY"
-
-      - name: Log out from Azure
-        if: steps.gate.outputs.skip == 'false'
-        uses: bitwarden/gh-actions/azure-logout@main
-
-      - name: Generate GH App token
-        id: app-token
-        if: steps.gate.outputs.skip == 'false'
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
-        with:
-          app-id: ${{ steps.get-kv-secrets.outputs.BW-GHAPP-ID }}
-          private-key: ${{ steps.get-kv-secrets.outputs.BW-GHAPP-KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
       - name: Check out repo
         if: steps.gate.outputs.skip == 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ steps.app-token.outputs.token }}
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           # Must stay false. A persisted token lands in .git/config as an http.extraheader, which the
@@ -111,8 +83,11 @@ jobs:
           cache-dependency-path: "**/package-lock.json"
           node-version: ${{ steps.retrieve-node-version.outputs.node_version }}
 
+      # HUSKY=0 keeps `prepare` from pointing git hooks at agent-writable files in .husky/.
       - name: Install Node dependencies
         if: steps.gate.outputs.skip == 'false'
+        env:
+          HUSKY: "0"
         run: npm ci
 
       # Agent commits use their own identity so sdk-update.yml's author guard freezes the branch until
@@ -151,7 +126,9 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "600000"
           BASH_MAX_TIMEOUT_MS: "1800000"
         with:
-          anthropic_api_key: ${{ steps.get-kv-secrets.outputs.ANTHROPIC-RESPONSE-API-KEY }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Without an explicit token the action exchanges an OIDC token for a Claude App token.
+          github_token: ${{ github.token }}
           allowed_bots: "bw-ghapp"
           bot_id: ${{ env._AGENT_ID }}
           bot_name: ${{ env._AGENT_NAME }}
@@ -172,13 +149,13 @@ jobs:
           claude_args: |
             --model opus
             --allowedTools "Agent,Bash(node .claude/skills/evaluating-sdk-internal-updates/sdk-surface-diff.mjs *),Bash(npm run test:types),Bash(npm run lint:fix),Bash(npm test -- *),Bash(npx prettier *),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git -C * log *),Bash(git -C * show *),Bash(git -C * diff *),Bash(git add:*),Bash(git commit:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git status:*),Bash(git grep:*),Bash(grep:*),Read,Grep,Glob,Edit,Write,Skill(evaluating-sdk-internal-updates),Skill(writing-client-code),Skill(bitwarden-delivery-tools:committing-changes),mcp__github_comment__update_claude_comment"
-            --disallowedTools "Read(**/.git/**),Edit(**/.git/**),Write(**/.git/**),Edit(.github/**),Write(.github/**),Edit(.claude/**),Write(.claude/**)"
+            --disallowedTools "Read(**/.git/**),Edit(**/.git/**),Write(**/.git/**),Edit(.github/**),Write(.github/**),Edit(.claude/**),Write(.claude/**),Edit(.husky/**),Write(.husky/**)"
 
-      - name: Push any resolved fix
+      - name: Export any resolved fix as a patch
+        id: patch
         if: steps.gate.outputs.skip == 'false'
         env:
-          _BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
-          _TOKEN: ${{ steps.app-token.outputs.token }}
+          _HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # --untracked-files=no is required: npm leaves untracked, non-gitignored paths that a bare
           # --porcelain would report, tripping this guard.
@@ -188,21 +165,121 @@ jobs:
             exit 1
           fi
 
-          if git diff --quiet "origin/$_BRANCH_NAME" HEAD; then
+          if git diff --quiet "$_HEAD_SHA" HEAD; then
             echo "No new commits to push."
+            echo "has_patch=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # A fix may touch SDK call sites, never CI or agent configuration, and never the pin: moving
-          # both pins would ship a version the bump did not intend, which nothing downstream catches.
-          CHANGED=$(git diff --name-only "origin/$_BRANCH_NAME" HEAD)
-          if echo "$CHANGED" | grep -qE '^(\.github/|\.claude/|package(-lock)?\.json$)'; then
-            echo "::error::Refusing to push: the fix touches CI, agent configuration, or the SDK pin."
-            echo "$CHANGED"
+          mkdir -p "$RUNNER_TEMP/sdk-fix"
+          git format-patch --binary --no-renames --stdout "$_HEAD_SHA..HEAD" > "$RUNNER_TEMP/sdk-fix/sdk-fix.patch"
+          echo "has_patch=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload fix patch
+        if: steps.patch.outputs.has_patch == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sdk-fix-patch
+          path: ${{ runner.temp }}/sdk-fix/sdk-fix.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    name: Push SDK Update Fix
+    needs: evaluate
+    if: ${{ needs.evaluate.outputs.has_patch == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Holds the write token, so it runs no workspace code: no npm, no git hooks, only `git am` and push.
+    permissions:
+      id-token: write # Azure OIDC login
+
+    env:
+      _AGENT_ID: "209825114"
+      _AGENT_NAME: "claude[bot]"
+
+    steps:
+      - name: Log in to Azure
+        uses: bitwarden/gh-actions/azure-login@main
+        with:
+          subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          tenant_id: ${{ secrets.AZURE_TENANT_ID }}
+          client_id: ${{ secrets.AZURE_CLIENT_ID }}
+
+      - name: Get Azure Key Vault secrets
+        id: get-kv-secrets
+        uses: bitwarden/gh-actions/get-keyvault-secrets@main
+        with:
+          keyvault: gh-org-bitwarden
+          secrets: "BW-GHAPP-ID,BW-GHAPP-KEY"
+
+      - name: Log out from Azure
+        uses: bitwarden/gh-actions/azure-logout@main
+
+      - name: Generate GH App token
+        id: app-token
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ steps.get-kv-secrets.outputs.BW-GHAPP-ID }}
+          private-key: ${{ steps.get-kv-secrets.outputs.BW-GHAPP-KEY }}
+          permission-contents: write
+
+      - name: Check out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Download fix patch
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: sdk-fix-patch
+          path: ${{ runner.temp }}/sdk-fix
+
+      # The patch comes from a job the agent controlled, so everything about it is checked here.
+      - name: Apply and push the fix
+        env:
+          _BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
+          _HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          _TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          _AGENT_EMAIL="${_AGENT_ID}+${_AGENT_NAME}@users.noreply.github.com"
+          git config user.name "$_AGENT_NAME"
+          git config user.email "$_AGENT_EMAIL"
+
+          git -c core.hooksPath=/dev/null am --committer-date-is-author-date "$RUNNER_TEMP/sdk-fix/sdk-fix.patch"
+
+          # sdk-update.yml freezes the branch on any non-bot tip; a commit claiming another author
+          # (the bump bot in particular) would defeat that guard.
+          BAD_AUTHORS=$(git log --format='%ae' "$_HEAD_SHA..HEAD" | grep -vxF "$_AGENT_EMAIL" || true)
+          if [ -n "$BAD_AUTHORS" ]; then
+            echo "::error::Refusing to push: the fix contains commits not authored by $_AGENT_EMAIL."
+            echo "$BAD_AUTHORS"
+            exit 1
+          fi
+
+          # A fix may touch SDK call sites under apps/, libs/ and bitwarden_license/, never CI, agent or
+          # tool configuration (any dot path), and never a package manifest: moving both pins would ship
+          # a version the bump did not intend, which nothing downstream catches.
+          CHANGED=$(git diff --name-only --no-renames "$_HEAD_SHA" HEAD)
+          DISALLOWED=$(echo "$CHANGED" | awk '!/^(apps|libs|bitwarden_license)\// || /(^|\/)\./ || /(^|\/)package(-lock)?\.json$/')
+          if [ -n "$DISALLOWED" ]; then
+            echo "::error::Refusing to push: the fix touches paths outside the SDK call-site allow-list."
+            echo "$DISALLOWED"
+            exit 1
+          fi
+
+          # Regular files only: no symlinks or submodules.
+          BAD_MODES=$(git diff --raw --no-renames "$_HEAD_SHA" HEAD | awk '$2 !~ /^(100644|100755|000000)$/' || true)
+          if [ -n "$BAD_MODES" ]; then
+            echo "::error::Refusing to push: the fix adds a symlink or submodule."
+            echo "$BAD_MODES"
             exit 1
           fi
 
           # Checkout does not persist credentials, so authenticate this push alone. `git -c` keeps the
           # header out of .git/config and the token out of the remote URL git echoes on error.
-          git -c http.extraheader="AUTHORIZATION: basic $(printf '%s' "x-access-token:$_TOKEN" | base64 | tr -d '\n')" \
+          git -c core.hooksPath=/dev/null \
+            -c http.extraheader="AUTHORIZATION: basic $(printf '%s' "x-access-token:$_TOKEN" | base64 | tr -d '\n')" \
             push origin "HEAD:$_BRANCH_NAME"
