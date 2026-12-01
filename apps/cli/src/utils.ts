@@ -99,11 +99,19 @@ export class CliUtils {
    * @param data to be written to the file.
    * @param output file to write to or empty to choose automatically.
    * @param defaultFileName to use when no explicit output filename is given.
+   * @param preventOverwrite when true and the file name comes from `defaultFileName`, an existing
+   * file is never replaced; a free name such as `name (1).ext` is used instead.
    * @return the chosen output file.
    */
-  static saveFile(data: string | Buffer, output: string, defaultFileName: string) {
+  static saveFile(
+    data: string | Buffer,
+    output: string,
+    defaultFileName: string,
+    preventOverwrite = false,
+  ) {
     let p: string = null;
     let mkdir = false;
+    let usesDefaultFileName = false;
     if (output != null && output !== "") {
       const osOutput = path.join(output);
       if (osOutput.indexOf(path.sep) === -1) {
@@ -112,12 +120,14 @@ export class CliUtils {
         mkdir = true;
         if (osOutput.endsWith(path.sep)) {
           p = path.join(osOutput, defaultFileName);
+          usesDefaultFileName = true;
         } else {
           p = osOutput;
         }
       }
     } else {
       p = path.join(process.cwd(), defaultFileName);
+      usesDefaultFileName = true;
     }
 
     p = path.resolve(p);
@@ -126,6 +136,10 @@ export class CliUtils {
       if (!fs.existsSync(dir)) {
         NodeUtils.mkdirpSync(dir, "700");
       }
+    }
+
+    if (preventOverwrite && usesDefaultFileName) {
+      return CliUtils.writeNewFile(p, data);
     }
 
     return new Promise<string>((resolve, reject) => {
@@ -138,6 +152,54 @@ export class CliUtils {
     });
   }
 
+  private static readonly maxFreeNameAttempts = 1000;
+
+  /**
+   * Writes data to a file that does not exist yet. If `p` exists, tries `name (1).ext`,
+   * `name (2).ext`, ... The exclusive `wx` flag makes the existence check and the write atomic.
+   */
+  private static async writeNewFile(p: string, data: string | Buffer): Promise<string> {
+    const dir = path.dirname(p);
+    const ext = path.extname(p);
+    const base = path.basename(p, ext);
+    for (let i = 0; i < CliUtils.maxFreeNameAttempts; i++) {
+      const candidate = i === 0 ? p : path.join(dir, `${base} (${i})${ext}`);
+      try {
+        await fs.promises.writeFile(candidate, data, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        return candidate;
+      } catch (e) {
+        if (e?.code !== "EEXIST") {
+          throw "Cannot save file to " + candidate;
+        }
+      }
+    }
+    throw "Cannot save file to " + p + ": a file with that name already exists.";
+  }
+
+  private static readonly windowsReservedNames =
+    /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\..*)?$/i;
+
+  /**
+   * Turns a file name chosen by someone else (a Send's sender, an attachment's uploader) into a
+   * safe local file name: keeps only the last path part, drops control and Windows-invalid
+   * characters, and prefixes hidden (dot) files and Windows reserved device names with `_`.
+   * @param fileName the untrusted file name.
+   * @param fallback used when nothing usable is left.
+   */
+  static sanitizeRemoteFileName(fileName: string, fallback: string): string {
+    let name = (fileName ?? "").split(/[\\/]/).pop() ?? "";
+    // eslint-disable-next-line no-control-regex
+    name = name.replace(/[\u0000-\u001f\u007f<>:"|?*]/g, "_");
+    name = name.replace(/[. ]+$/, "");
+    if (name === "") {
+      return fallback;
+    }
+    if (name.startsWith(".") || CliUtils.windowsReservedNames.test(name)) {
+      name = "_" + name;
+    }
+    return name;
+  }
+
   /**
    * Process the given data and write it to a file if possible. If the user requested RAW output and
    * no output name is given, the file is directly written to stdout. The resulting Response contains
@@ -148,9 +210,15 @@ export class CliUtils {
    * @param data to be written to the file or stdout.
    * @param output file to write to or empty to choose automatically.
    * @param defaultFileName to use when no explicit output filename is given.
+   * @param preventOverwrite see [saveFile].
    * @return an empty [Response] if written to stdout or a [Response] with the chosen output file otherwise.
    */
-  static async saveResultToFile(data: string | Buffer, output: string, defaultFileName: string) {
+  static async saveResultToFile(
+    data: string | Buffer,
+    output: string,
+    defaultFileName: string,
+    preventOverwrite = false,
+  ) {
     if ((output == null || output === "") && process.env.BW_RAW === "true") {
       // No output is given and the user expects raw output. Since the command result is about content,
       // we directly return the command result to stdout (and suppress further messages).
@@ -158,7 +226,7 @@ export class CliUtils {
       return Response.success();
     }
 
-    const filePath = await this.saveFile(data, output, defaultFileName);
+    const filePath = await this.saveFile(data, output, defaultFileName, preventOverwrite);
     const res = new MessageResponse("Saved " + filePath, null);
     res.raw = filePath;
     return Response.success(res);
