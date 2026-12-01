@@ -4,6 +4,7 @@ import { firstValueFrom, of } from "rxjs";
 import { ApiService } from "@bitwarden/common/abstractions/api.service";
 import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
 import { DefaultAuthRequestApiService } from "@bitwarden/common/auth/login-via-auth-request";
+import { PasswordlessAuthRequest } from "@bitwarden/common/auth/models/request/passwordless-auth.request";
 import { AuthRequestResponse } from "@bitwarden/common/auth/models/response/auth-request.response";
 import { FakeMasterPasswordService } from "@bitwarden/common/key-management/master-password/services/fake-master-password.service";
 import { ListResponse } from "@bitwarden/common/models/response/list.response";
@@ -131,6 +132,22 @@ describe("AuthRequestService", () => {
       expect(encryptService.encapsulateKeyUnsigned).toHaveBeenCalledWith(
         new SymmetricCryptoKey(new Uint8Array(64)),
         expect.anything(),
+      );
+    });
+
+    it("should not read or encrypt the user key when denying", async () => {
+      accountService.activeAccount$ = of({ id: mockUserId } as any);
+
+      await sut.approveOrDenyAuthRequest(
+        false,
+        new AuthRequestResponse({ id: "123", publicKey: "KEY" }),
+      );
+
+      expect(keyService.userKey$).not.toHaveBeenCalled();
+      expect(encryptService.encapsulateKeyUnsigned).not.toHaveBeenCalled();
+      expect(apiService.putAuthRequest).toHaveBeenCalledWith(
+        "123",
+        new PasswordlessAuthRequest(undefined, undefined, "APP_ID", false),
       );
     });
   });
