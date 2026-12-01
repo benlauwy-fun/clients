@@ -1,7 +1,7 @@
 import { CommonModule } from "@angular/common";
 import { Component, OnInit } from "@angular/core";
 import { ActivatedRoute, Router } from "@angular/router";
-import { firstValueFrom } from "rxjs";
+import { firstValueFrom, lastValueFrom } from "rxjs";
 
 import { DeactivatedOrg } from "@bitwarden/assets/svg";
 // This import has been flagged as unallowed for this class. It may be involved in a circular dependency loop.
@@ -24,6 +24,7 @@ import { InternalMasterPasswordServiceAbstraction } from "@bitwarden/common/key-
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 import { ValidationService } from "@bitwarden/common/platform/abstractions/validation.service";
+import { Utils } from "@bitwarden/common/platform/misc/utils";
 import { SyncService } from "@bitwarden/common/platform/sync";
 import { OrganizationId, UserId } from "@bitwarden/common/types/guid";
 import {
@@ -34,6 +35,9 @@ import {
   IconModule,
   ToastService,
 } from "@bitwarden/components";
+// This import has been flagged as unallowed for this class. It may be involved in a circular dependency loop.
+// eslint-disable-next-line no-restricted-imports
+import { AccountRecoveryTrustComponent } from "@bitwarden/key-management-ui";
 import { I18nPipe } from "@bitwarden/ui-common";
 
 import {
@@ -205,9 +209,10 @@ export class SetInitialPasswordComponent implements OnInit {
 
     const qParams = await firstValueFrom(this.activatedRoute.queryParams);
 
+    // Prefer the identifier stored at SSO login over the URL, which anyone can craft.
     this.orgSsoIdentifier =
-      qParams.identifier ??
-      (await this.ssoLoginService.getActiveUserOrganizationSsoIdentifier(this.userId));
+      (await this.ssoLoginService.getActiveUserOrganizationSsoIdentifier(this.userId)) ??
+      qParams.identifier;
 
     if (this.orgSsoIdentifier != null) {
       try {
@@ -239,6 +244,11 @@ export class SetInitialPasswordComponent implements OnInit {
     assertNonNullish(this.resetPasswordAutoEnroll, "resetPasswordAutoEnroll", ctx); // can have `false` as a valid value, so check non-nullish
 
     try {
+      const trustedOrgPublicKey = await this.confirmOrgTrustIfAutoEnroll(
+        this.orgId,
+        this.orgSsoIdentifier,
+      );
+
       const credentials: InitializeJitPasswordCredentials = {
         newPasswordHint: passwordInputResult.newPasswordHint,
         orgSsoIdentifier: this.orgSsoIdentifier,
@@ -246,6 +256,7 @@ export class SetInitialPasswordComponent implements OnInit {
         resetPasswordAutoEnroll: this.resetPasswordAutoEnroll,
         newPassword: passwordInputResult.newPassword,
         salt: passwordInputResult.salt,
+        ...(trustedOrgPublicKey != null && { trustedOrgPublicKey }),
       };
 
       const organizationInviteAccepted =
@@ -279,6 +290,11 @@ export class SetInitialPasswordComponent implements OnInit {
     assertTruthy(this.userId, "userId", ctx);
 
     try {
+      const trustedOrgPublicKey = await this.confirmOrgTrustIfAutoEnroll(
+        this.orgId,
+        this.orgSsoIdentifier,
+      );
+
       const credentials: SetInitialPasswordTdeUserWithPermissionCredentials = {
         newPassword: passwordInputResult.newPassword,
         salt: passwordInputResult.salt,
@@ -287,6 +303,7 @@ export class SetInitialPasswordComponent implements OnInit {
         orgSsoIdentifier: this.orgSsoIdentifier,
         orgId: this.orgId as OrganizationId,
         resetPasswordAutoEnroll: this.resetPasswordAutoEnroll,
+        ...(trustedOrgPublicKey != null && { trustedOrgPublicKey }),
       };
 
       await this.setInitialPasswordService.setInitialPasswordTdeUserWithPermission(
@@ -338,6 +355,36 @@ export class SetInitialPasswordComponent implements OnInit {
     } finally {
       this.submitting = false;
     }
+  }
+
+  /**
+   * When account recovery auto enroll is on, shows the organization's public key fingerprint and
+   * returns the key once the user trusts it. Throws if the user does not trust it.
+   */
+  private async confirmOrgTrustIfAutoEnroll(
+    orgId: string,
+    orgSsoIdentifier: string,
+  ): Promise<Uint8Array | undefined> {
+    if (!this.resetPasswordAutoEnroll) {
+      return undefined;
+    }
+
+    const organizationKeys = await this.organizationApiService.getKeys(orgId);
+    if (organizationKeys == null) {
+      throw new Error("Organization keys response is null.");
+    }
+    const publicKey = Utils.fromB64ToArray(organizationKeys.publicKey);
+
+    const dialogRef = AccountRecoveryTrustComponent.open(this.dialogService, {
+      name: orgSsoIdentifier,
+      orgId,
+      publicKey,
+    });
+    if ((await lastValueFrom(dialogRef.closed)) !== true) {
+      throw new Error("Organization not trusted. Could not set initial password.");
+    }
+
+    return publicKey;
   }
 
   private showSuccessToastByUserType(organizationInviteAccepted = true) {

@@ -31,6 +31,7 @@ import {
   MasterPasswordUnlockData,
 } from "@bitwarden/common/key-management/master-password/types/master-password.types";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
+import { Utils } from "@bitwarden/common/platform/misc/utils";
 import { makeEncString, makeSymmetricCryptoKey } from "@bitwarden/common/spec";
 import { OrganizationId, UserId } from "@bitwarden/common/types/guid";
 import { UserKey } from "@bitwarden/common/types/key";
@@ -439,6 +440,65 @@ describe("DefaultSetInitialPasswordService", () => {
       },
     );
 
+    describe("given resetPasswordAutoEnroll is true", () => {
+      const trustedPublicKeyB64 = "dHJ1c3RlZE9yZ1B1YmxpY0tleQ==";
+      const attackerPublicKeyB64 = "YXR0YWNrZXJPcmdQdWJsaWNLZXk=";
+      let autoEnrollCredentials: InitializeJitPasswordCredentials;
+
+      beforeEach(() => {
+        organizationApiService.getKeys.mockResolvedValue({
+          ...orgKeys,
+          publicKey: trustedPublicKeyB64,
+        } as OrganizationKeysResponse);
+        autoEnrollCredentials = {
+          ...credentials,
+          resetPasswordAutoEnroll: true,
+          trustedOrgPublicKey: Utils.fromB64ToArray(trustedPublicKeyB64),
+        };
+      });
+
+      it("should pass the confirmed organization public key to finishPassword", async () => {
+        await sut.initializePasswordJitPasswordUserV2Encryption(autoEnrollCredentials, userId);
+
+        expect(ssoJitProvisionFinishService.finishPassword).toHaveBeenCalledWith(
+          expect.objectContaining({
+            orgPublicKey: trustedPublicKeyB64,
+            resetPasswordAutoEnroll: true,
+          }),
+        );
+      });
+
+      it("should throw without calling finishPassword when the fetched key does not match the confirmed key", async () => {
+        organizationApiService.getKeys.mockResolvedValue({
+          ...orgKeys,
+          publicKey: attackerPublicKeyB64,
+        } as OrganizationKeysResponse);
+
+        const promise = sut.initializePasswordJitPasswordUserV2Encryption(
+          autoEnrollCredentials,
+          userId,
+        );
+
+        await expect(promise).rejects.toThrow("Untrusted organization public key");
+        expect(ssoJitProvisionFinishService.finishPassword).not.toHaveBeenCalled();
+      });
+
+      it("should throw without calling finishPassword when no key was confirmed", async () => {
+        const unconfirmedCredentials: InitializeJitPasswordCredentials = {
+          ...autoEnrollCredentials,
+          trustedOrgPublicKey: undefined,
+        };
+
+        const promise = sut.initializePasswordJitPasswordUserV2Encryption(
+          unconfirmedCredentials,
+          userId,
+        );
+
+        await expect(promise).rejects.toThrow("Untrusted organization public key");
+        expect(ssoJitProvisionFinishService.finishPassword).not.toHaveBeenCalled();
+      });
+    });
+
     describe("finish service error handling", () => {
       it("should throw and not write state when finishPassword fails", async () => {
         const sdkError = new Error("SDK crypto operation failed");
@@ -680,6 +740,7 @@ describe("DefaultSetInitialPasswordService", () => {
             publicKey: "orgPublicKey",
           } as OrganizationKeysResponse;
           organizationApiService.getKeys.mockResolvedValue(organizationKeys);
+          credentials.trustedOrgPublicKey = Utils.fromB64ToArray(organizationKeys.publicKey);
 
           orgPublicKeyEncryptedUserKey = new EncString("orgPublicKeyEncryptedUserKey");
           encryptService.encapsulateKeyUnsigned.mockResolvedValue(orgPublicKeyEncryptedUserKey);
@@ -703,6 +764,40 @@ describe("DefaultSetInitialPasswordService", () => {
           await expect(promise).rejects.toThrow(
             "Organization keys response is null. Could not handle reset password auto enroll.",
           );
+        });
+
+        it("should throw without setting the password if no organization key was confirmed", async () => {
+          // Arrange
+          credentials.trustedOrgPublicKey = undefined;
+
+          // Act
+          const promise = sut.setInitialPasswordTdeUserWithPermission(credentials, userId);
+
+          // Assert
+          await expect(promise).rejects.toThrow("trustedOrgPublicKey is required");
+          expect(masterPasswordApiService.setPassword).not.toHaveBeenCalled();
+          expect(encryptService.encapsulateKeyUnsigned).not.toHaveBeenCalled();
+          expect(
+            organizationUserApiService.putOrganizationUserResetPasswordEnrollment,
+          ).not.toHaveBeenCalled();
+        });
+
+        it("should throw without enrolling if the fetched key does not match the confirmed key", async () => {
+          // Arrange
+          organizationApiService.getKeys.mockResolvedValue({
+            ...organizationKeys,
+            publicKey: "attackerOrgPublicKey",
+          } as OrganizationKeysResponse);
+
+          // Act
+          const promise = sut.setInitialPasswordTdeUserWithPermission(credentials, userId);
+
+          // Assert
+          await expect(promise).rejects.toThrow("Untrusted organization public key");
+          expect(encryptService.encapsulateKeyUnsigned).not.toHaveBeenCalled();
+          expect(
+            organizationUserApiService.putOrganizationUserResetPasswordEnrollment,
+          ).not.toHaveBeenCalled();
         });
 
         it("should throw if orgPublicKeyEncryptedUserKey is not found", async () => {

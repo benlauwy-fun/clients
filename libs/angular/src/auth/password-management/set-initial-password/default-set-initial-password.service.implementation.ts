@@ -119,7 +119,7 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
     }
 
     for (const [key, value] of Object.entries(credentials)) {
-      if (value == null) {
+      if (key !== "trustedOrgPublicKey" && value == null) {
         throw new Error(`${key} is required.`);
       }
     }
@@ -127,6 +127,10 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
     const organizationKeys = await this.organizationApiService.getKeys(credentials.orgId);
     if (organizationKeys == null) {
       throw new Error("Organization keys response is null.");
+    }
+
+    if (credentials.resetPasswordAutoEnroll) {
+      this.assertTrustedOrgPublicKey(organizationKeys.publicKey, credentials.trustedOrgPublicKey);
     }
 
     const { registration: registerResult, organizationInviteAccepted } =
@@ -200,7 +204,12 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
       orgSsoIdentifier,
       orgId,
       resetPasswordAutoEnroll,
+      trustedOrgPublicKey,
     } = credentials;
+
+    if (resetPasswordAutoEnroll && trustedOrgPublicKey == null) {
+      throw new Error("trustedOrgPublicKey is required for account recovery auto enroll. " + ctx);
+    }
 
     const userKey = await firstValueFrom(this.keyService.userKey$(userId));
 
@@ -262,6 +271,7 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
         orgId,
         userId,
         userKey,
+        trustedOrgPublicKey,
       );
     }
   }
@@ -287,6 +297,7 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
     orgId: string,
     userId: UserId,
     userKey: UserKey,
+    trustedOrgPublicKey: Uint8Array | undefined,
   ) {
     const organizationKeys = await this.organizationApiService.getKeys(orgId);
 
@@ -296,7 +307,10 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
       );
     }
 
-    const orgPublicKey = Utils.fromB64ToArray(organizationKeys.publicKey);
+    const orgPublicKey = this.assertTrustedOrgPublicKey(
+      organizationKeys.publicKey,
+      trustedOrgPublicKey,
+    );
 
     // RSA encrypt user key with organization public key
     const orgPublicKeyEncryptedUserKey = await this.encryptService.encapsulateKeyUnsigned(
@@ -319,5 +333,23 @@ export class DefaultSetInitialPasswordService implements SetInitialPasswordServi
       userId,
       enrollmentRequest,
     );
+  }
+
+  /**
+   * Returns the fetched organization public key, or throws if it does not match the key the user
+   * confirmed in the account recovery trust dialog.
+   */
+  private assertTrustedOrgPublicKey(
+    fetchedPublicKeyB64: string,
+    trustedOrgPublicKey: Uint8Array | undefined,
+  ): Uint8Array {
+    const fetchedPublicKey = Utils.fromB64ToArray(fetchedPublicKeyB64);
+    if (
+      trustedOrgPublicKey == null ||
+      Utils.fromArrayToHex(trustedOrgPublicKey) !== Utils.fromArrayToHex(fetchedPublicKey)
+    ) {
+      throw new Error("Untrusted organization public key. Could not enroll in account recovery.");
+    }
+    return fetchedPublicKey;
   }
 }
