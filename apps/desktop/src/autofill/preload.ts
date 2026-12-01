@@ -3,6 +3,11 @@ import { ipcRenderer } from "electron";
 import { DesktopAutofillPreload } from "./desktop-autofill.preload";
 import { AutotypeConfig } from "./models/autotype-config";
 import { AutotypeMatchError } from "./models/autotype-errors";
+import {
+  AutotypeActiveApp,
+  AutotypeExecuteRequest,
+  AutotypeRequest,
+} from "./models/autotype-request";
 import { AutotypeVaultData } from "./models/autotype-vault-data";
 import { AUTOTYPE_MVP_IPC_CHANNELS, SSH_AGENT_IPC_CHANNELS } from "./models/ipc-channels";
 
@@ -34,36 +39,29 @@ const autotypeMvp = {
   },
   listenRequest: (
     fn: (
-      windowTitle: string,
+      activeApp: AutotypeActiveApp,
       completeCallback: (error: Error | null, response: AutotypeVaultData | null) => void,
     ) => void,
   ) => {
-    ipcRenderer.on(
-      AUTOTYPE_MVP_IPC_CHANNELS.LISTEN,
-      (
-        _event,
-        data: {
-          windowTitle: string;
-        },
-      ) => {
-        const { windowTitle } = data;
+    ipcRenderer.on(AUTOTYPE_MVP_IPC_CHANNELS.LISTEN, (_event, data: AutotypeRequest) => {
+      const { requestId, activeApp } = data;
 
-        fn(windowTitle, (error, vaultData) => {
-          if (error) {
-            const matchError: AutotypeMatchError = {
-              windowTitle,
-              errorMessage: error.message,
-            };
-            ipcRenderer.send(AUTOTYPE_MVP_IPC_CHANNELS.EXECUTION_ERROR, matchError);
-            return;
-          }
+      fn(activeApp, (error, vaultData) => {
+        if (error) {
+          const matchError: AutotypeMatchError = {
+            appName: activeApp.displayName,
+            errorMessage: error.message,
+          };
+          ipcRenderer.send(AUTOTYPE_MVP_IPC_CHANNELS.EXECUTION_ERROR, matchError);
+          return;
+        }
 
-          if (vaultData !== null) {
-            ipcRenderer.send(AUTOTYPE_MVP_IPC_CHANNELS.EXECUTE, vaultData);
-          }
-        });
-      },
-    );
+        if (vaultData !== null) {
+          const executeRequest: AutotypeExecuteRequest = { requestId, vaultData };
+          ipcRenderer.send(AUTOTYPE_MVP_IPC_CHANNELS.EXECUTE, executeRequest);
+        }
+      });
+    });
   },
 };
 

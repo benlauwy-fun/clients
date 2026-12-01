@@ -3,6 +3,6 @@
  * vault item found.
  */
 export interface AutotypeMatchError {
-  windowTitle: string;
+  appName: string;
   errorMessage: string;
 }

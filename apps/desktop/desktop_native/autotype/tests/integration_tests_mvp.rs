@@ -3,21 +3,21 @@
 // MVP, delete with PM-41067
 
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
-use autotype::mvp::{get_foreground_window_title, type_input};
+use autotype::{mvp::type_input, AppData, AppMetadata, VerifiableAppData};
 use serial_test::serial;
-use tracing::debug;
 use windows::Win32::{
     Foundation::{COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM},
-    Graphics::Gdi::{CreateSolidBrush, UpdateWindow, ValidateRect, COLOR_WINDOW},
-    System::LibraryLoader::{GetModuleHandleA, GetModuleHandleW},
+    Graphics::Gdi::{CreateSolidBrush, UpdateWindow, COLOR_WINDOW},
+    System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::*,
 };
-use windows_core::{s, w, Result, PCSTR, PCWSTR};
+use windows_core::{w, Result, PCWSTR};
 
 struct TestWindow {
     handle: HWND,
@@ -99,33 +99,6 @@ unsafe extern "system" fn capture_input_proc(
 
 // A pointer to the window procedure
 type ProcType = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
-
-// <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nc-winuser-wndproc>
-extern "system" fn show_window_proc(
-    handle: HWND, // the window handle
-    message: u32, // the system message
-    wparam: WPARAM, /* additional message information. The contents of the wParam parameter
-                   * depend on the value of the message parameter. */
-    lparam: LPARAM, /* additional message information. The contents of the lParam parameter
-                     * depend on the value of the message parameter. */
-) -> LRESULT {
-    unsafe {
-        match message {
-            WM_PAINT => {
-                debug!("WM_PAINT");
-                let res = ValidateRect(Some(handle), None);
-                debug_assert!(res.ok().is_ok());
-                LRESULT(0)
-            }
-            WM_DESTROY => {
-                debug!("WM_DESTROY");
-                PostQuitMessage(0);
-                LRESULT(0)
-            }
-            _ => DefWindowProcA(handle, message, wparam, lparam),
-        }
-    }
-}
 
 impl TestWindow {
     fn set_foreground(&self) -> Result<()> {
@@ -213,114 +186,37 @@ fn create_input_window(title: PCWSTR, proc_type: ProcType) -> Result<TestWindow>
     }
 }
 
-fn create_title_window(title: PCSTR, proc_type: ProcType) -> Result<TestWindow> {
-    unsafe {
-        let instance = GetModuleHandleA(None)?;
-        let instance: HINSTANCE = instance.into();
-        debug_assert!(!instance.is_invalid());
-
-        let window_class = s!("input_window");
-
-        // Register window class with our custom proc
-        // <https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-wndclassa>
-        let wc = WNDCLASSA {
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hInstance: instance,
-            lpszClassName: window_class,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(proc_type),
-            ..Default::default()
-        };
-
-        let _atom = RegisterClassA(&wc);
-
-        // Create window
-        // <https://learn.microsoft.com/en-us/windows/win32/learnwin32/creating-a-window>
-        let handle = CreateWindowExA(
-            WINDOW_EX_STYLE::default(),
-            window_class,
-            title,
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            800,
-            600,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-        .expect("window should be created");
-
-        Ok(TestWindow {
-            handle,
-            capture: None,
-        })
-    }
-}
-
 #[serial]
 #[test]
-fn test_get_active_window_title_success() {
-    let title;
-    {
-        let window = create_title_window(s!("TITLE_FOOBAR"), show_window_proc).unwrap();
-        window.set_foreground().unwrap();
-        title = get_foreground_window_title().unwrap();
-    }
+fn test_type_input_refuses_when_active_app_differs() {
+    let expected = VerifiableAppData {
+        app_data: AppData {
+            display_name: "Some Other App".to_owned(),
+            path: PathBuf::from("C:\\nowhere\\other.exe"),
+        },
+        app_metadata: AppMetadata { id: 0, pid: 0 },
+    };
 
-    assert_eq!(title, "TITLE_FOOBAR\0".to_owned());
-
-    thread::sleep(Duration::from_millis(100));
-}
-
-#[serial]
-#[test]
-fn test_get_active_window_title_doesnt_fail_if_empty_title() {
-    let title;
-    {
-        let window = create_title_window(s!(""), show_window_proc).unwrap();
-        window.set_foreground().unwrap();
-        title = get_foreground_window_title();
-    }
-
-    assert_eq!(title.unwrap(), "".to_owned());
-
-    thread::sleep(Duration::from_millis(100));
-}
-
-#[serial]
-#[test]
-fn test_type_input_success() {
-    const TAB: u16 = 0x09;
+    let result;
     let chars;
     {
         let window = create_input_window(w!("foo"), capture_input_proc).unwrap();
         window.set_foreground().unwrap();
 
-        type_input(
-            &[
-                0x66, 0x6F, 0x6C, 0x6C, 0x6F, 0x77, 0x5F, 0x74, 0x68, 0x65, TAB, 0x77, 0x68, 0x69,
-                0x74, 0x65, 0x5F, 0x72, 0x61, 0x62, 0x62, 0x69, 0x74,
-            ],
+        result = type_input(
+            &expected,
+            &[0x66, 0x6F, 0x6F],
             &["Control".to_owned(), "Alt".to_owned(), "B".to_owned()],
-        )
-        .unwrap();
+        );
 
-        // Wait for and process input messages
         window.wait_for_input(250);
 
-        // Verify captured input
         let capture = window.capture.as_ref().unwrap();
         chars = capture.get_chars();
     }
 
-    assert!(!chars.is_empty(), "No input captured");
-
-    let input_str = String::from_iter(chars.iter());
-    let input_str = input_str.replace("\t", "_");
-
-    assert_eq!(input_str, "follow_the_white_rabbit");
+    assert!(result.is_err(), "typing should be refused");
+    assert!(chars.is_empty(), "no input should be typed");
 
     thread::sleep(Duration::from_millis(100));
 }
