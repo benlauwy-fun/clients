@@ -50,6 +50,11 @@ export interface SetInitialPasswordTdeUserWithPermissionCredentials {
   orgSsoIdentifier: string;
   orgId: OrganizationId;
   resetPasswordAutoEnroll: boolean;
+  /**
+   * Organization public key the user confirmed through the account recovery trust dialog.
+   * Required when `resetPasswordAutoEnroll` is `true`; the fetched organization key must match it.
+   */
+  trustedOrgPublicKey?: Uint8Array;
 }
 
 export interface SetInitialPasswordTdeOffboardingCredentials {
@@ -75,6 +80,11 @@ export interface InitializeJitPasswordCredentials {
   newPassword: string;
   /** Master password salt (typically the user's email) */
   salt: MasterPasswordSalt;
+  /**
+   * Organization public key the user confirmed through the account recovery trust dialog.
+   * Required when `resetPasswordAutoEnroll` is `true`; the fetched organization key must match it.
+   */
+  trustedOrgPublicKey?: Uint8Array;
 }
 
 /**
