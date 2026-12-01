@@ -140,12 +140,17 @@ export class AuthRequestService implements AuthRequestServiceAbstraction {
     if (activeUserId == null) {
       throw new Error("User ID is required");
     }
-    const pubKey = Utils.fromB64ToArray(authRequest.publicKey);
-    const keyToEncrypt = await firstValueFrom(this.keyService.userKey$(activeUserId));
-    const encryptedKey = await this.encryptService.encapsulateKeyUnsigned(keyToEncrypt, pubKey);
+
+    let encryptedKey: string | undefined;
+    if (approve) {
+      const pubKey = Utils.fromB64ToArray(authRequest.publicKey);
+      const keyToEncrypt = await firstValueFrom(this.keyService.userKey$(activeUserId));
+      encryptedKey = (await this.encryptService.encapsulateKeyUnsigned(keyToEncrypt, pubKey))
+        .encryptedString;
+    }
 
     const response = new PasswordlessAuthRequest(
-      encryptedKey.encryptedString,
+      encryptedKey,
       undefined,
       await this.appIdService.getAppId(),
       approve,
