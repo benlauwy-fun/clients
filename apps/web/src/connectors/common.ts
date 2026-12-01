@@ -17,6 +17,8 @@ export function isKnownCloudOrigin(): boolean {
 /**
  * Determines the targetOrigin for postMessage calls from the connector.
  *
+ * Always the connector's own origin, so the signed response only reaches a same-origin parent
+ * (the web vault) and never a site named in the `parent` query parameter.
  * Desktop (file:// parent): preserves the provided parentUrl for Electron compatibility.
  */
 export function resolvePostMessageOrigin(parentUrl: string | null): string | null {
@@ -30,10 +32,7 @@ export function resolvePostMessageOrigin(parentUrl: string | null): string | nul
     }
   }
 
-  if (isKnownCloudOrigin()) {
-    return window.location.origin;
-  }
-  return parentUrl;
+  return window.location.origin;
 }
 
 export function getQsParam(name: string) {

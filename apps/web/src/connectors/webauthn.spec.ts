@@ -556,6 +556,51 @@ describe("context-aware postMessage targetOrigin", () => {
       // stopWebAuthn was set, button click returns early
       expect(credGet).not.toHaveBeenCalled();
     });
+
+    it("never posts to a cross-origin parent named in the parent parameter", async () => {
+      const data = buildV2DataParam({});
+      const parentUrl = encodeURIComponent("https://mallory.example");
+      setWindowLocation(
+        `https://vault.acme.example/webauthn-connector.html?v=2&data=${data}&parent=${parentUrl}`,
+      );
+      mockCredentials("resolve");
+      const postMessageSpy = jest.spyOn(window.parent, "postMessage");
+
+      await initFreshModule();
+
+      expect(postMessageSpy).toHaveBeenCalledWith("info|ready", "https://vault.acme.example");
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.stringContaining("success|"),
+        "https://vault.acme.example",
+      );
+      for (const [, targetOrigin] of postMessageSpy.mock.calls) {
+        expect(targetOrigin).toBe("https://vault.acme.example");
+      }
+    });
+
+    it("rejects messages from a cross-origin parent named in the parent parameter", async () => {
+      const data = buildV2DataParam({});
+      const parentUrl = encodeURIComponent("https://mallory.example");
+      setWindowLocation(
+        `https://vault.acme.example/webauthn-connector.html?v=2&data=${data}&parent=${parentUrl}`,
+      );
+      mockCredentials("resolve");
+
+      await initFreshModule();
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: "stop",
+          origin: "https://mallory.example",
+        }),
+      );
+
+      const credGet = mockCredentials("resolve");
+      document.getElementById("webauthn-button")!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(credGet).toHaveBeenCalled();
+    });
   });
 
   describe("desktop compatibility (file:// parent)", () => {
