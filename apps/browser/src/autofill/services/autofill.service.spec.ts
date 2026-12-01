@@ -896,6 +896,7 @@ describe("AutofillService", () => {
               delay_between_operations: 20,
             },
             requiresInsecurePageConfirmation: false,
+            requiresCrossOriginFrameConfirmation: false,
             script: [
               ["click_on_opid", "username-field"],
               ["focus_by_opid", "username-field"],
@@ -964,6 +965,62 @@ describe("AutofillService", () => {
         EventType.Cipher_ClientAutofilled,
         autofillOptions.cipher.id,
       );
+    });
+
+    describe("given cross-origin frame ids", () => {
+      beforeEach(() => {
+        autofillOptions.cipher.type = CipherType.Card;
+        autofillOptions.cipher.card = mock<CardView>({ cardholderName: "cardholderName" });
+        autofillOptions.pageDetails[0].details.fields = [
+          createAutofillFieldMock({
+            opid: "cardholderName",
+            form: "validFormId",
+            elementNumber: 2,
+            autoCompleteType: "cc-name",
+          }),
+        ];
+      });
+
+      it("marks the fill script of a listed frame as requiring confirmation", async () => {
+        autofillOptions.crossOriginFrameIds = [autofillOptions.pageDetails[0].frameId];
+
+        await autofillService.doAutoFill(autofillOptions);
+
+        expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(
+          autofillOptions.pageDetails[0].tab.id,
+          expect.objectContaining({
+            command: "fillForm",
+            fillScript: expect.objectContaining({ requiresCrossOriginFrameConfirmation: true }),
+          }),
+          { frameId: autofillOptions.pageDetails[0].frameId },
+          expect.any(Function),
+        );
+      });
+
+      it("does not mark the fill script of an unlisted frame", async () => {
+        autofillOptions.crossOriginFrameIds = [autofillOptions.pageDetails[0].frameId + 1];
+
+        await autofillService.doAutoFill(autofillOptions);
+
+        expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(
+          autofillOptions.pageDetails[0].tab.id,
+          expect.objectContaining({
+            fillScript: expect.objectContaining({ requiresCrossOriginFrameConfirmation: false }),
+          }),
+          { frameId: autofillOptions.pageDetails[0].frameId },
+          expect.any(Function),
+        );
+      });
+
+      it("refuses a listed frame when untrusted iframes are not allowed", async () => {
+        autofillOptions.crossOriginFrameIds = [autofillOptions.pageDetails[0].frameId];
+        autofillOptions.allowUntrustedIframe = false;
+
+        const autofillResult = await autofillService.doAutoFill(autofillOptions);
+
+        expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+        expect(autofillResult).toEqual({ outcome: AutofillOutcome.Denied });
+      });
     });
 
     it("will autofill identity data for a page", async () => {
@@ -1492,6 +1549,7 @@ describe("AutofillService", () => {
         {
           properties: {},
           requiresInsecurePageConfirmation: false,
+          requiresCrossOriginFrameConfirmation: false,
           script: [
             ["click_on_opid", "username-field"],
             ["focus_by_opid", "username-field"],
@@ -1530,6 +1588,7 @@ describe("AutofillService", () => {
         {
           properties: {},
           requiresInsecurePageConfirmation: false,
+          requiresCrossOriginFrameConfirmation: false,
           script: [
             ["click_on_opid", "username-field"],
             ["focus_by_opid", "username-field"],
@@ -1568,6 +1627,7 @@ describe("AutofillService", () => {
         {
           properties: {},
           requiresInsecurePageConfirmation: false,
+          requiresCrossOriginFrameConfirmation: false,
           script: [
             ["click_on_opid", "username-field"],
             ["focus_by_opid", "username-field"],
@@ -3092,6 +3152,7 @@ describe("AutofillService", () => {
           itemType: "",
           properties: { delay_between_operations: 20 },
           requiresInsecurePageConfirmation: false,
+          requiresCrossOriginFrameConfirmation: false,
           script: [
             ["click_on_opid", "default-field"],
             ["focus_by_opid", "default-field"],
@@ -3453,6 +3514,7 @@ describe("AutofillService", () => {
         itemType: "",
         properties: { delay_between_operations: 20 },
         requiresInsecurePageConfirmation: false,
+        requiresCrossOriginFrameConfirmation: false,
         script: [],
         untrustedIframe: false,
       };
@@ -3644,6 +3706,7 @@ describe("AutofillService", () => {
             delay_between_operations: 20,
           },
           requiresInsecurePageConfirmation: false,
+          requiresCrossOriginFrameConfirmation: false,
           script: [
             ["click_on_opid", "cardholderName"],
             ["focus_by_opid", "cardholderName"],

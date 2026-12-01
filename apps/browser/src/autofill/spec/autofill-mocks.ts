@@ -151,6 +151,7 @@ export function createAutofillScriptMock(
       delay_between_operations: 20,
     },
     requiresInsecurePageConfirmation: false,
+    requiresCrossOriginFrameConfirmation: false,
     script,
     itemType: "",
     untrustedIframe: false,

@@ -3428,6 +3428,15 @@
       }
     }
   },
+  "autofillCrossOriginFrameWarning": {
+    "message": "Part of this page is hosted by a different domain, $HOSTNAME$, than the field you are filling. Choose OK to autofill it anyway, or Cancel to stop.",
+    "placeholders": {
+      "hostname": {
+        "content": "$1",
+        "example": "ads.example.com"
+      }
+    }
+  },
   "topLayerHijackWarning": {
     "message": "This page is interfering with the Bitwarden experience. The Bitwarden inline menu has been temporarily disabled as a safety measure."
   },

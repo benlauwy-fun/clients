@@ -141,6 +141,13 @@ const nonLoginInlineCipherType: CipherType[] = [
   CipherType.SshKey,
 ];
 
+// Cipher types whose inline menu fills ask before filling a frame of another origin. Login fills
+// already ask for frames that do not match the cipher's saved URI.
+const CROSS_ORIGIN_CONFIRMED_CIPHER_TYPES = new Set<CipherType>([
+  CipherType.Card,
+  CipherType.Identity,
+]);
+
 export class OverlayBackground implements OverlayBackgroundInterface {
   // Assigned as members so jest.spyOn can intercept them in tests
   private readonly openUnlockPopout = openUnlockPopout;
@@ -1511,6 +1518,9 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       focusedFieldForm: this.focusedFieldData?.focusedFieldForm,
       focusedFieldOpid: this.focusedFieldData?.focusedFieldOpid,
       inlineMenuFillType: this.focusedFieldData?.inlineMenuFillType,
+      crossOriginFrameIds: CROSS_ORIGIN_CONFIRMED_CIPHER_TYPES.has(cipher.type)
+        ? await this.getCrossOriginFrameIds(tabId, pageDetails)
+        : undefined,
     });
 
     // A denial terminates the request.
@@ -1529,6 +1539,61 @@ export class OverlayBackground implements OverlayBackgroundInterface {
     }
 
     this.updateLastUsedInlineMenuCipher(inlineMenuCipherId, cipher);
+  }
+
+  /**
+   * Returns the frames in the passed page details whose origin differs from both the focused
+   * frame and the top page. Origins come from the browser's frame records, never from the page
+   * details, which the frame reports itself. Frames the browser has no record of, or with an
+   * opaque origin, count as cross-origin. The focused frame never does.
+   *
+   * @param tabId - The tab the page details belong to
+   * @param pageDetails - The page details of the frames that may be filled
+   */
+  private async getCrossOriginFrameIds(
+    tabId: number,
+    pageDetails: PageDetail[],
+  ): Promise<number[]> {
+    const focusedFrameId =
+      this.focusedFieldData?.tabId === tabId ? (this.focusedFieldData.frameId ?? 0) : 0;
+    const frames =
+      (await BrowserApi.getAllFrameDetails(tabId).catch((): undefined => undefined)) ?? [];
+    const originsByFrameId = new Map<number, string | undefined>(
+      frames.map((frame) => [frame.frameId, this.getUrlOrigin(frame.url)]),
+    );
+
+    const trustedOrigins = new Set(
+      [originsByFrameId.get(focusedFrameId), originsByFrameId.get(0)].filter(
+        (origin): origin is string => !!origin,
+      ),
+    );
+
+    return pageDetails
+      .map(({ frameId }) => frameId)
+      .filter((frameId) => {
+        if (frameId === focusedFrameId) {
+          return false;
+        }
+        const origin = originsByFrameId.get(frameId);
+        return !origin || !trustedOrigins.has(origin);
+      });
+  }
+
+  /**
+   * Returns the origin of the passed URL, or `undefined` when it is unparsable or opaque.
+   *
+   * @param url - The URL to read the origin from
+   */
+  private getUrlOrigin(url: string | undefined): string | undefined {
+    if (!url) {
+      return undefined;
+    }
+    try {
+      const origin = new URL(url).origin;
+      return origin && origin !== "null" ? origin : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

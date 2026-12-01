@@ -32,6 +32,8 @@ export interface AutoFillOptions {
   focusedFieldForm?: string;
   focusedFieldOpid?: string;
   inlineMenuFillType?: InlineMenuFillType;
+  /** Frames whose browser-reported origin differs from the focused frame and the top page. */
+  crossOriginFrameIds?: number[];
 }
 
 interface FormDataBase {
