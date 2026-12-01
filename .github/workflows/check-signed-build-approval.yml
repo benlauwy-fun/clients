@@ -1,0 +1,54 @@
+# Called by the "ci:signed-build" fork PR workflows (*-target.yml) before they build fork code with secrets.
+# The label can be added after the author pushes a commit nobody has reviewed. This gate only passes when the
+# commit the run will check out (github.event.pull_request.head.sha) is the commit of a current approving review
+# from a user with write access, so a push after the review stops the run until that new commit is approved.
+
+name: Check signed build approval
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check approved commit
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Require an approving review of the head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          _PR_NUMBER: ${{ github.event.pull_request.number }}
+          _HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          _PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$_PR_NUMBER" || ! "$_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::This gate must run on a pull_request_target event."
+            exit 1
+          fi
+
+          # Each reviewer's latest review that approves, requests changes or was dismissed decides their stance.
+          APPROVERS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$_PR_NUMBER/reviews?per_page=100" |
+            jq -rs --arg sha "$_HEAD_SHA" --arg author "$_PR_AUTHOR" '
+              add // []
+              | map(select(.user != null and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")))
+              | group_by(.user.login)
+              | map(max_by(.submitted_at))
+              | .[]
+              | select(.state == "APPROVED" and .commit_id == $sha and .user.login != $author)
+              | .user.login')
+
+          for LOGIN in $APPROVERS; do
+            PERMISSION=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq .permission)
+            if [[ "$PERMISSION" == "admin" || "$PERMISSION" == "write" ]]; then
+              echo "Commit $_HEAD_SHA is approved by $LOGIN ($PERMISSION)."
+              exit 0
+            fi
+          done
+
+          echo "::error::Commit $_HEAD_SHA is not approved by a user with write access. Review and approve this exact commit, then add the \"ci:signed-build\" label again."
+          exit 1
