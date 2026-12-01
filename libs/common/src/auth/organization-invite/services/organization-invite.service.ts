@@ -6,6 +6,7 @@ import { MasterPasswordPolicyOptions } from "../../../admin-console/models/domai
 import { Policy } from "../../../admin-console/models/domain/policy";
 import { DirectOrganizationInvite } from "../models/direct-organization-invite";
 import { OpenOrganizationInvite, OpenOrgInviteLinkData } from "../models/open-organization-invite";
+import { ConfirmAccountRecoveryEnrollment } from "../types/account-recovery-enrollment-consent.type";
 import { OpenOrgInviteAcceptResult } from "../types/open-org-invite-accept-result.type";
 import { OpenOrgInviteStatusResult } from "../types/open-org-invite-status-result.type";
 import { OpenOrgInviteUnsealResult } from "../types/open-org-invite-unseal-result.type";
@@ -69,12 +70,17 @@ export abstract class OrganizationInviteService {
    * route with the invite's query params) so the guard sends the user back to the same
    * page. Ignored on clients without a deep-link redirect service.
    *
+   * When the org auto-enrolls members in account recovery, `confirmAccountRecoveryEnrollment`
+   * is called before the user key is encrypted to the org public key. Declining throws and
+   * nothing is sent to the server.
+   *
    * @returns true if the invite was accepted; false if it was stashed pending re-auth.
    */
   abstract validateAndAcceptDirectOrgInvite(
     invite: DirectOrganizationInvite,
     userId: UserId,
     postAuthRedirectUrl: string,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<boolean>;
 
   /**
@@ -91,11 +97,16 @@ export abstract class OrganizationInviteService {
    *
    * On `email-not-verified`, the invite stays stored, so a later call for the same invite
    * after the user verifies their email does not trigger the MP-policy detour.
+   *
+   * When the org auto-enrolls members in account recovery, `confirmAccountRecoveryEnrollment`
+   * is called before the accept request. Declining returns `account-recovery-enrollment-declined`
+   * without contacting the accept endpoint.
    */
   abstract acceptOpenOrgInvite(
     invite: OpenOrganizationInvite,
     userId: UserId,
     postAuthRedirectUrl: string,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<OpenOrgInviteAcceptResult>;
 
   /**

@@ -48,6 +48,37 @@
       </div>
     </form>
   }
+  @case (AcceptOrgOpenInviteViewState.ConfirmJoin) {
+    @if (inviteAwaitingJoinConfirmation(); as invite) {
+      <p data-testid="accept-org-open-invite-confirm-message">
+        {{ "openOrgInviteJoinConfirmation" | i18n: invite.organizationName }}
+      </p>
+      <div class="tw-flex tw-flex-col tw-gap-3">
+        <button
+          bitButton
+          type="button"
+          buttonType="primary"
+          block
+          [bitAction]="confirmJoin"
+          id="accept-org-open-invite_button_join"
+          data-testid="accept-org-open-invite-join"
+        >
+          {{ "joinOrganization" | i18n }}
+        </button>
+        <button
+          bitButton
+          type="button"
+          buttonType="secondary"
+          block
+          (click)="declineJoin()"
+          id="accept-org-open-invite_button_cancel"
+          data-testid="accept-org-open-invite-cancel"
+        >
+          {{ "cancel" | i18n }}
+        </button>
+      </div>
+    }
+  }
   @case (AcceptOrgOpenInviteViewState.Error) {
     <p data-testid="accept-org-open-invite-error-message">
       {{ errorBody() }}

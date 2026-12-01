@@ -61,8 +61,12 @@ describe("DefaultOrganizationInviteService", () => {
   // Deep-mock chain returned by sdkService.client.auth.mockDeep().registration.mockDeep().
   let registrationClient: any;
   let deepLinkRedirectService: MockProxy<DeepLinkRedirectService>;
+  let confirmAccountRecoveryEnrollment: jest.Mock;
 
   beforeEach(() => {
+    confirmAccountRecoveryEnrollment = jest
+      .fn()
+      .mockResolvedValue({ masterPasswordHash: "masterPasswordHash" });
     apiService = mock();
     logoutService = mock();
     keyService = mock();
@@ -224,7 +228,12 @@ describe("DefaultOrganizationInviteService", () => {
       encryptService.encryptString.mockResolvedValue({ encryptedString: "string" } as EncString);
       const invite = createOrgInvite({ initOrganization: true });
 
-      const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      const result = await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toBe(true);
       expect(organizationUserApiService.postOrganizationUserAcceptInit).toHaveBeenCalled();
@@ -253,6 +262,7 @@ describe("DefaultOrganizationInviteService", () => {
         createOrgInvite({ initOrganization: true }),
         activeUserId,
         acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
       );
 
       expect(configService.getFeatureFlag).toHaveBeenCalledWith(FeatureFlag.VFO1Foundation);
@@ -275,6 +285,7 @@ describe("DefaultOrganizationInviteService", () => {
         createOrgInvite({ initOrganization: true }),
         activeUserId,
         acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
       );
 
       expect(configService.getFeatureFlag).toHaveBeenCalledWith(FeatureFlag.VFO1Foundation);
@@ -290,7 +301,12 @@ describe("DefaultOrganizationInviteService", () => {
         } as Policy,
       ]);
 
-      const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      const result = await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toBe(false);
       expect(logoutService.logout).toHaveBeenCalledWith(
@@ -324,6 +340,7 @@ describe("DefaultOrganizationInviteService", () => {
         providedInvite,
         activeUserId,
         acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
       );
 
       expect(result).toBe(false);
@@ -355,7 +372,12 @@ describe("DefaultOrganizationInviteService", () => {
         false,
       ]);
 
-      const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      const result = await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toBe(false);
       expect(logoutService.logout).toHaveBeenCalled();
@@ -367,7 +389,12 @@ describe("DefaultOrganizationInviteService", () => {
       const invite = createOrgInvite();
       policyApiService.getPoliciesByToken.mockResolvedValue([]);
 
-      const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      const result = await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toBe(true);
       expect(organizationUserApiService.postOrganizationUserAccept).toHaveBeenCalled();
@@ -392,7 +419,12 @@ describe("DefaultOrganizationInviteService", () => {
         false,
       ]);
 
-      await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(policyApiService.getPoliciesByToken).toHaveBeenCalledTimes(1);
     });
@@ -415,7 +447,12 @@ describe("DefaultOrganizationInviteService", () => {
         false,
       ]);
 
-      const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      const result = await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toBe(true);
       expect(organizationUserApiService.postOrganizationUserAccept).toHaveBeenCalled();
@@ -453,14 +490,35 @@ describe("DefaultOrganizationInviteService", () => {
         true,
       ]);
 
-      const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
+      const result = await sut.validateAndAcceptDirectOrgInvite(
+        invite,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toBe(true);
+      expect(confirmAccountRecoveryEnrollment).toHaveBeenCalledWith({
+        organizationId: invite.organizationId,
+        organizationName: invite.organizationName,
+        publicKey: Utils.fromB64ToArray("publicKey"),
+        serverVerifiesSecret: true,
+      });
+      expect(confirmAccountRecoveryEnrollment.mock.invocationCallOrder[0]).toBeLessThan(
+        encryptService.encapsulateKeyUnsigned.mock.invocationCallOrder[0],
+      );
       expect(encryptService.encapsulateKeyUnsigned).toHaveBeenCalledWith(
         { key: "userKey" },
         Utils.fromB64ToArray("publicKey"),
       );
-      expect(organizationUserApiService.postOrganizationUserAccept).toHaveBeenCalled();
+      expect(organizationUserApiService.postOrganizationUserAccept).toHaveBeenCalledWith(
+        invite.organizationId,
+        invite.organizationUserId,
+        expect.objectContaining({
+          resetPasswordKey: "encryptedString",
+          masterPasswordHash: "masterPasswordHash",
+        }),
+      );
       expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
       const stored = await sut.getOrganizationInvite();
       expect(stored).toBeNull();
@@ -491,7 +549,12 @@ describe("DefaultOrganizationInviteService", () => {
         ]);
 
         await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
         ).rejects.toThrow("Failed to encrypt organization init data.");
         expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
       });
@@ -503,7 +566,12 @@ describe("DefaultOrganizationInviteService", () => {
         ]);
 
         await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
         ).rejects.toThrow("Failed to encrypt organization init data.");
         expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
       });
@@ -514,7 +582,12 @@ describe("DefaultOrganizationInviteService", () => {
         } as unknown as EncString);
 
         await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
         ).rejects.toThrow("Failed to encrypt organization init data.");
         expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
       });
@@ -543,11 +616,32 @@ describe("DefaultOrganizationInviteService", () => {
         } as EncString);
       });
 
+      it("does not encrypt the user key or accept when the user declines account recovery enrollment", async () => {
+        confirmAccountRecoveryEnrollment.mockResolvedValue(null);
+
+        await expect(
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
+        ).rejects.toThrow();
+        expect(i18nService.t).toHaveBeenCalledWith("accountRecoveryEnrollmentDeclined");
+        expect(encryptService.encapsulateKeyUnsigned).not.toHaveBeenCalled();
+        expect(organizationUserApiService.postOrganizationUserAccept).not.toHaveBeenCalled();
+      });
+
       it("throws when organization keys cannot be fetched", async () => {
         organizationApiService.getKeys.mockResolvedValue(null as any);
 
         await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
         ).rejects.toThrow();
         expect(i18nService.t).toHaveBeenCalledWith("resetPasswordOrgKeysError");
         expect(organizationUserApiService.postOrganizationUserAccept).not.toHaveBeenCalled();
@@ -557,7 +651,12 @@ describe("DefaultOrganizationInviteService", () => {
         keyService.userKey$.mockReturnValue(new BehaviorSubject(null as any));
 
         await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
         ).rejects.toThrow("User key is required to enroll in password reset.");
         expect(organizationUserApiService.postOrganizationUserAccept).not.toHaveBeenCalled();
       });
@@ -568,7 +667,12 @@ describe("DefaultOrganizationInviteService", () => {
         } as unknown as EncString);
 
         await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
+          sut.validateAndAcceptDirectOrgInvite(
+            invite,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          ),
         ).rejects.toThrow("Failed to encrypt user key for password reset enrollment.");
         expect(organizationUserApiService.postOrganizationUserAccept).not.toHaveBeenCalled();
       });
@@ -776,6 +880,9 @@ describe("DefaultOrganizationInviteService", () => {
       const userClient = sdkService.simulate.userLogin(activeUserId);
       inviteLinkClient = userClient.invite_link.mockDeep().user.mockDeep();
       inviteLinkClient.accept_and_optionally_confirm.mockResolvedValue(undefined);
+      organizationApiService.getKeys.mockResolvedValue(
+        new OrganizationKeysResponse({ privateKey: "privateKey", publicKey: "publicKey" }),
+      );
       // Default: no MP-policy detour, no AR auto-enroll, VFO1 off. Individual tests
       // override.
       policyApiService.getPoliciesByInviteLinkCode.mockResolvedValue([]);
@@ -836,7 +943,12 @@ describe("DefaultOrganizationInviteService", () => {
     it("returns accepted, calls the SDK with the expected args, refreshes the identity token, and clears any stashed invite on success", async () => {
       const open = createOpenOrgInvite({ organizationId });
 
-      const result = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      const result = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toEqual({ kind: "accepted" });
       expect(inviteLinkClient.accept_and_optionally_confirm).toHaveBeenCalledWith(
@@ -860,8 +972,22 @@ describe("DefaultOrganizationInviteService", () => {
         true,
       ]);
 
-      await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
+      expect(confirmAccountRecoveryEnrollment).toHaveBeenCalledWith({
+        organizationId,
+        organizationName: open.organizationName,
+        publicKey: Utils.fromB64ToArray("publicKey"),
+        serverVerifiesSecret: false,
+      });
+      expect(confirmAccountRecoveryEnrollment.mock.invocationCallOrder[0]).toBeLessThan(
+        inviteLinkClient.accept_and_optionally_confirm.mock.invocationCallOrder[0],
+      );
       expect(inviteLinkClient.accept_and_optionally_confirm).toHaveBeenCalledWith(
         organizationId,
         open.inviteLinkCode,
@@ -869,6 +995,44 @@ describe("DefaultOrganizationInviteService", () => {
         "defaultCollection",
         true,
       );
+    });
+
+    it("does not accept when the user declines account recovery enrollment", async () => {
+      const open = createOpenOrgInvite({ organizationId });
+      await sut.setOrganizationInvite(open);
+      policyApiService.getPoliciesByInviteLinkCode.mockResolvedValue([
+        { type: PolicyType.ResetPassword, enabled: true } as Policy,
+      ]);
+      policyService.getResetPasswordPolicyOptions.mockReturnValue([
+        { autoEnrollEnabled: true } as ResetPasswordPolicyOptions,
+        true,
+      ]);
+      confirmAccountRecoveryEnrollment.mockResolvedValue(null);
+
+      const result = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
+
+      expect(result).toEqual({ kind: "account-recovery-enrollment-declined" });
+      expect(inviteLinkClient.accept_and_optionally_confirm).not.toHaveBeenCalled();
+      expect(await sut.getOrganizationInvite()).toBeNull();
+    });
+
+    it("does not prompt for account recovery enrollment when auto-enroll is disabled", async () => {
+      const open = createOpenOrgInvite({ organizationId });
+
+      await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
+
+      expect(confirmAccountRecoveryEnrollment).not.toHaveBeenCalled();
+      expect(inviteLinkClient.accept_and_optionally_confirm).toHaveBeenCalled();
     });
 
     it("passes enrollIntoAccountRecovery=false when the ResetPassword policy exists but autoEnrollEnabled is false", async () => {
@@ -881,7 +1045,12 @@ describe("DefaultOrganizationInviteService", () => {
         true,
       ]);
 
-      await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(inviteLinkClient.accept_and_optionally_confirm).toHaveBeenCalledWith(
         organizationId,
@@ -898,7 +1067,12 @@ describe("DefaultOrganizationInviteService", () => {
       );
       const open = createOpenOrgInvite({ organizationId });
 
-      await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(configService.getFeatureFlag).toHaveBeenCalledWith(FeatureFlag.VFO1Foundation);
       expect(i18nService.t).toHaveBeenCalledWith("defaultSharedFolder");
@@ -917,7 +1091,12 @@ describe("DefaultOrganizationInviteService", () => {
         { type: PolicyType.MasterPassword, enabled: true } as Policy,
       ]);
 
-      const result = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      const result = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toEqual({ kind: "stashed-for-mp-policy-detour" });
       expect(logoutService.logout).toHaveBeenCalledWith(
@@ -954,7 +1133,12 @@ describe("DefaultOrganizationInviteService", () => {
         false,
       ]);
 
-      const result = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      const result = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toEqual({ kind: "stashed-for-mp-policy-detour" });
       expect(logoutService.logout).toHaveBeenCalled();
@@ -980,7 +1164,12 @@ describe("DefaultOrganizationInviteService", () => {
         false,
       ]);
 
-      const result = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      const result = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toEqual({ kind: "accepted" });
       expect(logoutService.logout).not.toHaveBeenCalled();
@@ -1002,8 +1191,18 @@ describe("DefaultOrganizationInviteService", () => {
         .mockRejectedValueOnce(makeSdkApiError(400, emailNotVerifiedMessage))
         .mockResolvedValueOnce(undefined);
 
-      const firstAcceptResult = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
-      const retryAcceptResult = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+      const firstAcceptResult = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
+      const retryAcceptResult = await sut.acceptOpenOrgInvite(
+        open,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(firstAcceptResult).toEqual({ kind: "email-not-verified" });
       expect(retryAcceptResult).toEqual({ kind: "accepted" });
@@ -1020,7 +1219,12 @@ describe("DefaultOrganizationInviteService", () => {
         { type: PolicyType.MasterPassword, enabled: true } as Policy,
       ]);
 
-      const result = await sut.acceptOpenOrgInvite(providedOpen, activeUserId, acceptOrgUrl);
+      const result = await sut.acceptOpenOrgInvite(
+        providedOpen,
+        activeUserId,
+        acceptOrgUrl,
+        confirmAccountRecoveryEnrollment,
+      );
 
       expect(result).toEqual({ kind: "stashed-for-mp-policy-detour" });
       expect(logoutService.logout).toHaveBeenCalled();
@@ -1046,7 +1250,12 @@ describe("DefaultOrganizationInviteService", () => {
         // `email-not-verified` keeps the stash, so its case does not use this helper.
         await sut.setOrganizationInvite(open);
         inviteLinkClient.accept_and_optionally_confirm.mockRejectedValue(err);
-        const result = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+        const result = await sut.acceptOpenOrgInvite(
+          open,
+          activeUserId,
+          acceptOrgUrl,
+          confirmAccountRecoveryEnrollment,
+        );
         expect(await sut.getOrganizationInvite()).toBeNull();
         return result;
       };
@@ -1178,7 +1387,12 @@ describe("DefaultOrganizationInviteService", () => {
           await sut.setOrganizationInvite(open);
           inviteLinkClient.accept_and_optionally_confirm.mockRejectedValue(err());
 
-          const result = await sut.acceptOpenOrgInvite(open, activeUserId, acceptOrgUrl);
+          const result = await sut.acceptOpenOrgInvite(
+            open,
+            activeUserId,
+            acceptOrgUrl,
+            confirmAccountRecoveryEnrollment,
+          );
 
           expect(result).toEqual({ kind: "email-not-verified" });
           expect(await sut.getOrganizationInvite()).toEqual(open);

@@ -29,6 +29,8 @@
  *  - `free-admin-limit-reached` — user can only be admin of one free org.
  *  - `reset-password-key-required` — org requires reset-password enrollment on accept
  *    but the client didn't supply the key.
+ *  - `account-recovery-enrollment-declined` — the user declined to trust the org key or
+ *    cancelled verification; nothing was sent to the server.
  *  - `unexpected` — fallback for unclassified throws; `errorMessage` carries a
  *    best-effort string.
  */
@@ -51,6 +53,7 @@ export type OpenOrgInviteAcceptResult =
   | { kind: "provider-users-disallowed" }
   | { kind: "free-admin-limit-reached" }
   | { kind: "reset-password-key-required" }
+  | { kind: "account-recovery-enrollment-declined" }
   | { kind: "unexpected"; errorMessage: string };
 
 /**
