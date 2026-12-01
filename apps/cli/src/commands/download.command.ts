@@ -24,7 +24,7 @@ export abstract class DownloadCommand {
   /**
    * Fetches an attachment via the url, decrypts it's content and saves it to a file
    * @param url - url used to retrieve the attachment
-   * @param fileName - filename used when written to disk
+   * @param fileName - untrusted remote filename; sanitized and never overwrites an existing file unless `output` names the file explicitly
    * @param decrypt - Function used to decrypt the response
    * @param output - If output is empty or `--raw` was passed to the initial command the content is output onto stdout
    * @returns Promise<FileResponse>
@@ -44,13 +44,16 @@ export abstract class DownloadCommand {
       );
     }
 
+    const safeFileName = CliUtils.sanitizeRemoteFileName(fileName, `BitwardenFile-${Date.now()}`);
+
     try {
       const decBuf = await decrypt(response);
       if (process.env.BW_SERVE === "true") {
-        const res = new FileResponse(Buffer.from(decBuf), fileName);
+        const res = new FileResponse(Buffer.from(decBuf), safeFileName);
         return Response.success(res);
       } else {
-        return await CliUtils.saveResultToFile(Buffer.from(decBuf), output, fileName);
+        // The file name is chosen by the sender or uploader, so never let it replace a local file.
+        return await CliUtils.saveResultToFile(Buffer.from(decBuf), output, safeFileName, true);
       }
     } catch (e) {
       if (typeof e === "string") {
