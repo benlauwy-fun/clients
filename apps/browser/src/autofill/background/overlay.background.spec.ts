@@ -3989,6 +3989,103 @@ describe("OverlayBackground", () => {
         );
       });
 
+      describe("filling a card or identity across frames", () => {
+        const topFrameId = 0;
+        const sameOriginFrameId = 6;
+        const crossOriginFrameId = 5;
+        const unknownFrameId = 7;
+        let getAllFrameDetailsSpy: jest.SpyInstance;
+
+        const setUpFrames = (cipherType: CipherType, focusedFrameId: number) => {
+          const cipher = mock<CipherView>({ id: "inline-menu-cipher-1", type: cipherType });
+          overlayBackground["inlineMenuCiphers"] = new Map([["inline-menu-cipher-1", cipher]]);
+          overlayBackground["pageDetailsForTab"][sender.tab.id] = new Map(
+            [topFrameId, crossOriginFrameId, sameOriginFrameId, unknownFrameId].map((frameId) => [
+              frameId,
+              { frameId, tab: sender.tab, details: pageDetails },
+            ]),
+          );
+          overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({
+            tabId: sender.tab.id,
+            frameId: focusedFrameId,
+          });
+          autofillService.isPasswordRepromptRequired.mockResolvedValue(false);
+          getAllFrameDetailsSpy = jest.spyOn(BrowserApi, "getAllFrameDetails").mockResolvedValue([
+            mock<chrome.webNavigation.GetAllFrameResultDetails>({
+              frameId: topFrameId,
+              url: "https://shop.example/checkout",
+            }),
+            mock<chrome.webNavigation.GetAllFrameResultDetails>({
+              frameId: crossOriginFrameId,
+              url: "https://ads.example/slot",
+            }),
+            mock<chrome.webNavigation.GetAllFrameResultDetails>({
+              frameId: sameOriginFrameId,
+              url: "https://shop.example/inner",
+            }),
+          ]);
+        };
+
+        const fillFirstCipher = async () => {
+          sendPortMessage(listMessageConnectorSpy, {
+            command: "fillAutofillInlineMenuCipher",
+            inlineMenuCipherId: "inline-menu-cipher-1",
+            portKey,
+          });
+          await flushPromises();
+        };
+
+        it.each([CipherType.Card, CipherType.Identity])(
+          "requires confirmation for frames of another origin than the focused frame and the top page (cipher type %s)",
+          async (cipherType) => {
+            setUpFrames(cipherType, topFrameId);
+
+            await fillFirstCipher();
+
+            expect(getAllFrameDetailsSpy).toHaveBeenCalledWith(sender.tab.id);
+            expect(autofillOrchestrator.fillCipher).toHaveBeenCalledWith(
+              expect.objectContaining({
+                crossOriginFrameIds: [crossOriginFrameId, unknownFrameId],
+              }),
+            );
+          },
+        );
+
+        it("trusts the origin of a focused sub frame as well as the top page", async () => {
+          setUpFrames(CipherType.Card, crossOriginFrameId);
+
+          await fillFirstCipher();
+
+          expect(autofillOrchestrator.fillCipher).toHaveBeenCalledWith(
+            expect.objectContaining({ crossOriginFrameIds: [unknownFrameId] }),
+          );
+        });
+
+        it("requires confirmation for every other frame when the browser reports no frames", async () => {
+          setUpFrames(CipherType.Card, topFrameId);
+          getAllFrameDetailsSpy.mockResolvedValue(undefined);
+
+          await fillFirstCipher();
+
+          expect(autofillOrchestrator.fillCipher).toHaveBeenCalledWith(
+            expect.objectContaining({
+              crossOriginFrameIds: [crossOriginFrameId, sameOriginFrameId, unknownFrameId],
+            }),
+          );
+        });
+
+        it("leaves login fills to the saved URI check", async () => {
+          setUpFrames(CipherType.Login, topFrameId);
+
+          await fillFirstCipher();
+
+          expect(getAllFrameDetailsSpy).not.toHaveBeenCalled();
+          expect(autofillOrchestrator.fillCipher).toHaveBeenCalledWith(
+            expect.objectContaining({ crossOriginFrameIds: undefined }),
+          );
+        });
+      });
+
       it("does not record last-used (reorder the ciphers map) when no fill occurs", async () => {
         const cipher1 = mock<CipherView>({ id: "inline-menu-cipher-1" });
         const cipher2 = mock<CipherView>({ id: "inline-menu-cipher-2" });

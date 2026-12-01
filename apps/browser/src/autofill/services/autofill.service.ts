@@ -534,8 +534,12 @@ export default class AutofillService implements AutofillServiceInterface {
           return AutofillOutcome.Absent;
         }
 
+        if (options.crossOriginFrameIds?.includes(pd.frameId)) {
+          fillScript.requiresCrossOriginFrameConfirmation = true;
+        }
+
         if (
-          fillScript.untrustedIframe &&
+          (fillScript.untrustedIframe || fillScript.requiresCrossOriginFrameConfirmation) &&
           options.allowUntrustedIframe != undefined &&
           !options.allowUntrustedIframe
         ) {

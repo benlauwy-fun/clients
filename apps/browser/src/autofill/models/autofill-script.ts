@@ -29,6 +29,11 @@ export default class AutofillScript {
    * cipher holds an HTTPS URI that applies to it.
    */
   requiresInsecurePageConfirmation = false;
+  /**
+   * Whether the user must confirm the fill because the frame's origin differs from both the
+   * focused frame and the top page.
+   */
+  requiresCrossOriginFrameConfirmation = false;
   /** Non-null asserted. */
   untrustedIframe!: boolean;
   /** Non-null asserted. */

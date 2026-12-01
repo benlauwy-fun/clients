@@ -102,6 +102,7 @@ describe("InsertAutofillContentService", () => {
       },
       autosubmit: [],
       requiresInsecurePageConfirmation: true,
+      requiresCrossOriginFrameConfirmation: false,
       untrustedIframe: false,
       itemType: "login",
     };
@@ -330,6 +331,40 @@ describe("InsertAutofillContentService", () => {
 
       const result =
         insertAutofillContentService["userCancelledUntrustedIframeAutofill"](fillScript);
+
+      expect(result).toBe(true);
+      expect(confirmSpy).toHaveBeenCalled();
+    });
+  });
+
+  describe("userCancelledCrossOriginFrameAutofill", () => {
+    it("returns false without prompting when the frame does not require confirmation", () => {
+      fillScript.requiresCrossOriginFrameConfirmation = false;
+
+      const result =
+        insertAutofillContentService["userCancelledCrossOriginFrameAutofill"](fillScript);
+
+      expect(result).toBe(false);
+      expect(confirmSpy).not.toHaveBeenCalled();
+    });
+
+    it("returns false when the user approves the cross-origin fill", () => {
+      fillScript.requiresCrossOriginFrameConfirmation = true;
+      confirmSpy.mockImplementation(jest.fn(() => true));
+
+      const result =
+        insertAutofillContentService["userCancelledCrossOriginFrameAutofill"](fillScript);
+
+      expect(result).toBe(false);
+      expect(confirmSpy).toHaveBeenCalled();
+    });
+
+    it("returns true when the user rejects the cross-origin fill", () => {
+      fillScript.requiresCrossOriginFrameConfirmation = true;
+      confirmSpy.mockImplementation(jest.fn(() => false));
+
+      const result =
+        insertAutofillContentService["userCancelledCrossOriginFrameAutofill"](fillScript);
 
       expect(result).toBe(true);
       expect(confirmSpy).toHaveBeenCalled();

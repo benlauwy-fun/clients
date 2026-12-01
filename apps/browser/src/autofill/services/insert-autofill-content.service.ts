@@ -48,7 +48,8 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
       !fillScript.script?.length ||
       currentlyInSandboxedIframe() ||
       this.userCancelledInsecureUrlAutofill(fillScript.requiresInsecurePageConfirmation) ||
-      this.userCancelledUntrustedIframeAutofill(fillScript)
+      this.userCancelledUntrustedIframeAutofill(fillScript) ||
+      this.userCancelledCrossOriginFrameAutofill(fillScript)
     ) {
       return;
     }
@@ -81,6 +82,23 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
     ].join("\n\n");
 
     return !globalThis.confirm(confirmationWarning);
+  }
+
+  /**
+   * Prompts the user to confirm a fill into a frame whose origin differs from the focused
+   * frame and the top page. A sandboxed frame blocks `confirm()`, which aborts the fill.
+   * @param {AutofillScript} fillScript
+   * @returns {boolean}
+   * @private
+   */
+  private userCancelledCrossOriginFrameAutofill(fillScript: AutofillScript): boolean {
+    if (!fillScript.requiresCrossOriginFrameConfirmation) {
+      return false;
+    }
+
+    return !globalThis.confirm(
+      chrome.i18n.getMessage("autofillCrossOriginFrameWarning", [globalThis.location.hostname]),
+    );
   }
 
   /**
