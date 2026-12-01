@@ -28,13 +28,14 @@ import {
   AccessRuleErrorField,
   AccessRuleErrorOutcome,
   classifyAccessRuleError,
+  collectionIdsHiddenFromForm,
+  conditionsHiddenFromForm,
   conflictingCollectionIds,
   DEFAULT_MAX_EXTENSION_DURATION_SECONDS,
   EXTENSION_DURATION_OPTIONS,
   formValueToRequest,
   isAccessRuleNotFound,
   isIpAllowlist,
-  isKnownAccessCondition,
   NO_DURATION_CAP,
   resolveCollectionNames,
   snapToNearestAccessRuleDuration,
@@ -72,6 +73,7 @@ import {
   ContainerComponent,
 } from "@bitwarden/components";
 import { isGuid } from "@bitwarden/guid";
+import type { CollectionId } from "@bitwarden/sdk-internal";
 import { I18nPipe } from "@bitwarden/ui-common";
 
 import { GovernedCollectionsService } from "../../services/governed-collections.service";
@@ -231,10 +233,17 @@ export class AccessRuleEditComponent implements HasUnsavedChangesDialog {
   });
 
   /**
-   * Condition kinds this client doesn't model, carried through `submit()` unchanged so saving the
-   * rule doesn't drop them.
+   * Conditions the form doesn't show, carried through `submit()` unchanged so saving the rule
+   * doesn't drop them.
    */
-  private readonly unknownConditions = signal<AccessCondition[]>([]);
+  private readonly hiddenConditions = signal<AccessCondition[]>([]);
+
+  /**
+   * The rule's collections the editor can't see, carried through `submit()` unchanged since the
+   * update replaces the whole list; dropping one would silently remove its access gate.
+   */
+  private readonly hiddenCollectionIds = signal<CollectionId[]>([]);
+  protected readonly hiddenCollectionCount = computed(() => this.hiddenCollectionIds().length);
 
   private readonly allCollections = signal<{ id: string; name: string }[]>([]);
   private readonly allCollectionsLoading = signal(true);
@@ -345,7 +354,7 @@ export class AccessRuleEditComponent implements HasUnsavedChangesDialog {
   }
 
   private applyRule(rule: AccessRuleView): void {
-    this.unknownConditions.set(rule.conditions?.filter((c) => !isKnownAccessCondition(c)) ?? []);
+    this.hiddenConditions.set(conditionsHiddenFromForm(rule));
     this.formGroup.patchValue(accessRuleToFormValue(rule));
     // Seeded separately, since patchValue can't resize a FormArray.
     this.setIpAllowlistCidrs(rule.conditions?.find(isIpAllowlist)?.cidrs ?? []);
@@ -396,6 +405,9 @@ export class AccessRuleEditComponent implements HasUnsavedChangesDialog {
         .map((id) => optionsById.get(uuidAsString(id)))
         .filter((c: SelectItemView | undefined): c is SelectItemView => c != null);
       this.formGroup.controls.collections.setValue(selected);
+      this.hiddenCollectionIds.set(
+        rule == null ? [] : collectionIdsHiddenFromForm(rule, new Set(optionsById.keys())),
+      );
     } catch {
       // A failure leaves the form unsaveable, so surface it; nothing awaits `initialize()`, so a
       // rejection would go unseen.
@@ -508,7 +520,11 @@ export class AccessRuleEditComponent implements HasUnsavedChangesDialog {
       return;
     }
 
-    const request = formValueToRequest(this.formGroup.getRawValue(), this.unknownConditions());
+    const request = formValueToRequest(
+      this.formGroup.getRawValue(),
+      this.hiddenConditions(),
+      this.hiddenCollectionIds(),
+    );
 
     try {
       const existing = this.existing();

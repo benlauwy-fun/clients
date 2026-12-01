@@ -50,6 +50,8 @@ export {
   ACCESS_RULE_NAME_MAX_LENGTH,
   accessRuleToFormValue,
   accessRuleToRequest,
+  collectionIdsHiddenFromForm,
+  conditionsHiddenFromForm,
   formValueToRequest,
   NO_DURATION_CAP,
 } from "./helpers/access-rule-request";

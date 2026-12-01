@@ -8,6 +8,8 @@ import {
   accessRuleToFormValue,
   accessRuleToRequest,
   AccessRuleFormValue,
+  collectionIdsHiddenFromForm,
+  conditionsHiddenFromForm,
   formValueToRequest,
   NO_DURATION_CAP,
 } from "./access-rule-request";
@@ -169,6 +171,22 @@ describe("formValueToRequest", () => {
     expect(req.conditions).toEqual([{ kind: "human_approval" }, ...unknown]);
   });
 
+  it("keeps the rule's collections the editor can't see alongside the selected ones", () => {
+    const hidden = ["col-9"] as unknown as AccessRuleView["collections"];
+
+    const req = formValueToRequest(formValue({ collections: [{ id: "col-1" }] }), [], hidden);
+
+    expect(req.collections).toEqual(["col-1", "col-9"]);
+  });
+
+  it("does not repeat a collection that is both selected and hidden", () => {
+    const hidden = ["col-1"] as unknown as AccessRuleView["collections"];
+
+    const req = formValueToRequest(formValue({ collections: [{ id: "col-1" }] }), [], hidden);
+
+    expect(req.collections).toEqual(["col-1"]);
+  });
+
   it("encodes an empty description as undefined", () => {
     const req = formValueToRequest(formValue({ description: "" }), []);
 
@@ -189,6 +207,42 @@ describe("formValueToRequest", () => {
 
     expect(req.allowsExtensions).toBe(false);
     expect(req.maxExtensionDurationSeconds).toBeUndefined();
+  });
+});
+
+describe("collectionIdsHiddenFromForm", () => {
+  it("returns the rule's collections missing from the visible set", () => {
+    const hidden = collectionIdsHiddenFromForm(
+      rule({ collections: ["col-1", "col-2", "col-3"] as any }),
+      new Set(["col-2"]),
+    );
+
+    expect(hidden).toEqual(["col-1", "col-3"]);
+  });
+
+  it("returns nothing when every collection is visible", () => {
+    expect(collectionIdsHiddenFromForm(rule(), new Set(["col-1"]))).toEqual([]);
+  });
+});
+
+describe("conditionsHiddenFromForm", () => {
+  it("keeps unknown kinds and every ip_allowlist after the first", () => {
+    const timeOfDay = { kind: "time_of_day", start: "09:00" } as unknown as AccessCondition;
+    const conditions = [
+      { kind: "human_approval" },
+      { kind: "ip_allowlist", cidrs: ["10.0.0.0/8"] },
+      timeOfDay,
+      { kind: "ip_allowlist", cidrs: ["192.168.0.0/16"] },
+    ] as AccessCondition[];
+
+    expect(conditionsHiddenFromForm(rule({ conditions }))).toEqual([
+      timeOfDay,
+      { kind: "ip_allowlist", cidrs: ["192.168.0.0/16"] },
+    ]);
+  });
+
+  it("returns nothing for a rule whose conditions the form shows in full", () => {
+    expect(conditionsHiddenFromForm(rule())).toEqual([]);
   });
 });
 

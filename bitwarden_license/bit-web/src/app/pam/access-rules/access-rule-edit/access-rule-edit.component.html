@@ -89,6 +89,11 @@
               [loading]="collectionsLoading()"
             />
             <bit-hint>{{ "pamAccessRuleSharedFoldersHint" | i18n }}</bit-hint>
+            @if (hiddenCollectionCount() > 0) {
+              <bit-hint data-testid="access-rule-edit-hidden-shared-folders-hint">
+                {{ "pamAccessRuleHiddenSharedFoldersHint" | i18n: hiddenCollectionCount() }}
+              </bit-hint>
+            }
           </bit-form-field>
         </bit-card>
       </bit-section>
