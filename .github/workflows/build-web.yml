@@ -310,19 +310,25 @@ jobs:
         env:
           _TAG_EXTENSION: ${{ github.event.inputs.custom_tag_extension }}
         run: |
+          IS_PR=false
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_EVENT_NAME}" == "pull_request_target" ]]; then
+            IS_PR=true
+          fi
+
+          if [[ "$IS_PR" == "true" ]]; then
             IMAGE_TAG=$(echo "${GITHUB_HEAD_REF}" | sed "s/[^a-zA-Z0-9]/-/g") # Sanitize branch name to alphanumeric only
+
+            # Anything but a PR from this repository counts as a fork, including a deleted fork (empty head repo).
+            if [[ "$_GITHUB_PR_REPO_NAME" != "$GITHUB_REPOSITORY" ]]; then
+              SANITIZED_REPO_NAME=$(echo "$_GITHUB_PR_REPO_NAME" | sed "s/[^a-zA-Z0-9]/-/g") # Sanitize repo name to alphanumeric only
+              IMAGE_TAG="fork-${SANITIZED_REPO_NAME:+$SANITIZED_REPO_NAME-}$IMAGE_TAG"
+            fi
           else
             IMAGE_TAG=$(echo "${GITHUB_REF_NAME}" | sed "s#/#-#g")
-          fi
 
-          if [[ "${{ github.event.pull_request.head.repo.fork }}" == "true" ]]; then
-            SANITIZED_REPO_NAME=$(echo "$_GITHUB_PR_REPO_NAME" | sed "s/[^a-zA-Z0-9]/-/g") # Sanitize repo name to alphanumeric only
-            IMAGE_TAG="$SANITIZED_REPO_NAME-$IMAGE_TAG" # Add repo name to the tag
-          fi
-
-          if [[ "$IMAGE_TAG" == "main" ]]; then
-            IMAGE_TAG=dev
+            if [[ "$IMAGE_TAG" == "main" ]]; then
+              IMAGE_TAG=dev
+            fi
           fi
 
           TAG_EXTENSION="$_TAG_EXTENSION"
@@ -332,6 +338,12 @@ jobs:
           fi
 
           IMAGE_TAG=${IMAGE_TAG:0:128}  # Limit to 128 characters, as that's the max length for Docker image tags
+
+          if [[ "$IS_PR" == "true" && ( "$IMAGE_TAG" == "dev" || "$IMAGE_TAG" == "rc" || "$IMAGE_TAG" == "hotfix-rc-web" ) ]]; then
+            echo "::error::Pull request builds must not use the protected image tag '$IMAGE_TAG'."
+            exit 1
+          fi
+
           echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
       ########## Build Image ##########
@@ -343,7 +355,8 @@ jobs:
         run: |
           ACR_NAME="$_AZ_REGISTRY/${PROJECT_NAME}:${IMAGE_TAG}"
           echo "name=$ACR_NAME" >> "$GITHUB_OUTPUT"
-          if [[ "$IMAGE_TAG" == "dev" || "$IMAGE_TAG" == "rc" || "$IMAGE_TAG" == "hotfix-rc-web" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" && "$GITHUB_EVENT_NAME" != "pull_request_target" ]] \
+            && [[ "$IMAGE_TAG" == "dev" || "$IMAGE_TAG" == "rc" || "$IMAGE_TAG" == "hotfix-rc-web" ]]; then
             echo "tags=$ACR_NAME,$_GHCR_REGISTRY/${PROJECT_NAME}:${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
           else
             echo "tags=$ACR_NAME" >> "$GITHUB_OUTPUT"
