@@ -242,16 +242,30 @@ describe("common connector utilities", () => {
     });
 
     describe("on unmanaged domains", () => {
-      it("returns the provided parent URL unchanged", () => {
+      it("returns window.location.origin for a same-origin parent URL", () => {
         setLocation("vault.customer.com", "https://vault.customer.com");
         expect(resolvePostMessageOrigin("https://vault.customer.com/page")).toBe(
-          "https://vault.customer.com/page",
+          "https://vault.customer.com",
         );
       });
 
-      it("returns null when parent URL is null", () => {
+      it("returns window.location.origin regardless of the provided parent URL", () => {
+        setLocation("vault.acme.example", "https://vault.acme.example");
+        expect(resolvePostMessageOrigin("https://mallory.example")).toBe(
+          "https://vault.acme.example",
+        );
+      });
+
+      it("preserves a file:// parent URL for desktop compatibility", () => {
         setLocation("vault.customer.com", "https://vault.customer.com");
-        expect(resolvePostMessageOrigin(null)).toBeNull();
+        expect(resolvePostMessageOrigin("file:///path/to/electron/index.html")).toBe(
+          "file:///path/to/electron/index.html",
+        );
+      });
+
+      it("returns window.location.origin when parent URL is null", () => {
+        setLocation("vault.customer.com", "https://vault.customer.com");
+        expect(resolvePostMessageOrigin(null)).toBe("https://vault.customer.com");
       });
     });
   });

@@ -4,7 +4,6 @@ import {
   b64Decode,
   buildMobileDeeplinkUriFromParam,
   getQsParam,
-  isKnownCloudOrigin,
   navigateToUrl,
   resolvePostMessageOrigin,
 } from "./common";
@@ -237,8 +236,7 @@ function onMessage() {
     "message",
     (event) => {
       const isFileParent = parentUrl && parentUrl.startsWith("file:");
-      const expectedOrigin =
-        !isFileParent && isKnownCloudOrigin() ? window.location.origin : parentOrigin;
+      const expectedOrigin = isFileParent ? parentOrigin : window.location.origin;
       if (
         expectedOrigin &&
         (!event.origin || event.origin === "" || event.origin !== expectedOrigin)
