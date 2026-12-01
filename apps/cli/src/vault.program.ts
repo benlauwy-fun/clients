@@ -552,12 +552,21 @@ export class VaultProgram extends BaseProgram {
       .argument("<id>", "Object's globally unique `id`.")
       .description("Confirm an object to the organization.")
       .option("--organizationid <organizationid>", "Organization id for an organization object.")
+      .option(
+        "--fingerprint <fingerprint>",
+        "Expected fingerprint phrase of the member. Required when interaction is disabled.",
+      )
       .on("--help", () => {
         writeLn("\n  Examples:");
         writeLn("");
         writeLn(
           "    bw confirm org-member 7063feab-4b10-472e-b64c-785e2b870b92 " +
             "--organizationid 310d5ffd-e9a2-4451-af87-ea054dce0f78",
+        );
+        writeLn(
+          "    bw confirm org-member 7063feab-4b10-472e-b64c-785e2b870b92 " +
+            "--organizationid 310d5ffd-e9a2-4451-af87-ea054dce0f78 " +
+            "--fingerprint word1-word2-word3-word4-word5",
         );
         writeLn("", true);
       })
@@ -574,6 +583,8 @@ export class VaultProgram extends BaseProgram {
           this.serviceContainer.organizationUserApiService,
           this.serviceContainer.accountService,
           this.serviceContainer.i18nService,
+          this.serviceContainer.legacyCompatKeyService,
+          process.env.BW_NOINTERACTION !== "true",
         );
         const response = await command.run(object, id, cmd);
         this.processResponse(response);

@@ -152,6 +152,8 @@ export class OssServeConfigurator {
       this.serviceContainer.organizationUserApiService,
       this.serviceContainer.accountService,
       this.serviceContainer.i18nService,
+      this.serviceContainer.legacyCompatKeyService,
+      false,
     );
     this.restoreCommand = new RestoreCommand(
       this.serviceContainer.cipherService,
