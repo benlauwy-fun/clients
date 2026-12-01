@@ -1,3 +1,4 @@
+import * as inquirer from "inquirer";
 import { firstValueFrom, map, switchMap } from "rxjs";
 
 import {
@@ -15,7 +16,7 @@ import { OrganizationId } from "@bitwarden/common/types/guid";
 import { OrgKey } from "@bitwarden/common/types/key";
 import { KeyService } from "@bitwarden/key-management";
 // eslint-disable-next-line no-restricted-imports
-import { EncryptService } from "@bitwarden/legacy-crypto";
+import { EncryptService, LegacyCompatKeyService } from "@bitwarden/legacy-crypto";
 import { EncString } from "@bitwarden/sdk-internal";
 
 import { Response } from "../../models/response";
@@ -28,6 +29,8 @@ export class ConfirmCommand {
     private organizationUserApiService: OrganizationUserApiService,
     private accountService: AccountService,
     private i18nService: I18nService,
+    private legacyCompatKeyService: LegacyCompatKeyService,
+    private canInteract: boolean,
   ) {}
 
   async run(object: string, id: string, cmdOptions: Record<string, any>): Promise<Response> {
@@ -78,6 +81,14 @@ export class ConfirmCommand {
 
       const publicKeyResponse = await this.apiService.getUserPublicKey(orgUser.userId);
       const publicKey = Utils.fromB64ToArray(publicKeyResponse.publicKey);
+      const fingerprintError = await this.verifyFingerprint(
+        orgUser.userId,
+        publicKey,
+        options.fingerprint,
+      );
+      if (fingerprintError != null) {
+        return fingerprintError;
+      }
       const key = await this.encryptService.encapsulateKeyUnsigned(orgKey, publicKey);
       const req = new OrganizationUserConfirmRequest();
       req.key = key.encryptedString;
@@ -91,6 +102,45 @@ export class ConfirmCommand {
     } catch (e) {
       return Response.error(e);
     }
+  }
+
+  private async verifyFingerprint(
+    userId: string,
+    publicKey: Uint8Array,
+    expectedFingerprint: string | undefined,
+  ): Promise<Response | null> {
+    const fingerprint = (await this.legacyCompatKeyService.getFingerprint(userId, publicKey)).join(
+      "-",
+    );
+
+    if (expectedFingerprint != null && expectedFingerprint !== "") {
+      if (expectedFingerprint.trim().toLowerCase() !== fingerprint) {
+        return Response.error(
+          "The member's fingerprint phrase does not match --fingerprint. The member was not confirmed.",
+        );
+      }
+      return null;
+    }
+
+    if (!this.canInteract) {
+      return Response.badRequest(
+        "--fingerprint <fingerprint> required. Ask the member for their fingerprint phrase " +
+          "and pass it to verify their public key before confirming.",
+      );
+    }
+
+    const answer: inquirer.Answers = await inquirer.createPromptModule({ output: process.stderr })({
+      type: "confirm",
+      name: "accepted",
+      message:
+        `The member's fingerprint phrase is: ${fingerprint}\n` +
+        "Confirm only if it matches the phrase the member sees in their account. Continue?",
+      default: false,
+    });
+    if (!answer.accepted) {
+      return Response.error("Fingerprint phrase not accepted. The member was not confirmed.");
+    }
+    return null;
   }
 
   private async getEncryptedDefaultUserCollectionName(orgKey: OrgKey): Promise<EncString> {
@@ -123,8 +173,10 @@ export class ConfirmCommand {
 
 class Options {
   organizationId: string;
+  fingerprint: string | undefined;
 
   constructor(passedOptions: Record<string, any>) {
     this.organizationId = passedOptions?.organizationid || passedOptions?.organizationId;
+    this.fingerprint = passedOptions?.fingerprint;
   }
 }
