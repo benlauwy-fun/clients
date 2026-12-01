@@ -218,6 +218,26 @@ describe("VaultPopoutWindow", () => {
       );
     });
 
+    it("does not let a non-boolean fallbackSupported inject query params", async () => {
+      const senderTab = mock<chrome.tabs.Tab>({
+        windowId: 1,
+        url: "https://evil.test/passkey",
+        id: 2,
+      });
+
+      await openFido2Popout(senderTab, {
+        sessionId: "sessionId",
+        fallbackSupported: "true&senderUrl=https%3A%2F%2Fbank.test%2F#" as unknown as boolean,
+        senderUrl: "https://evil.test/passkey",
+      });
+
+      const path: string = openPopoutSpy.mock.calls[0][0];
+      const query = new URLSearchParams(path.split("?")[1]);
+      expect(path).not.toContain("bank.test");
+      expect(query.getAll("senderUrl")).toEqual(["https://evil.test/passkey"]);
+      expect(query.get("fallbackSupported")).toBe("false");
+    });
+
     it.each([undefined, ""])(
       "omits the senderUrl query param when the sender URL is %p",
       async (senderUrl) => {

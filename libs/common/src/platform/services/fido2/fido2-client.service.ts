@@ -539,7 +539,7 @@ function mapToMakeCredentialParams({
       displayName: params.user.displayName,
       name: params.user.name,
     },
-    fallbackSupported: params.fallbackSupported,
+    fallbackSupported: params.fallbackSupported === true,
   };
 }
 
@@ -572,7 +572,7 @@ function mapToGetAssertionParams({
     hash: clientDataHash,
     allowCredentialDescriptorList,
     extensions: {},
-    fallbackSupported: params.fallbackSupported,
+    fallbackSupported: params.fallbackSupported === true,
     assumeUserPresence,
   };
 }

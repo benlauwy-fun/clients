@@ -151,7 +151,7 @@ export class BrowserFido2UserInterfaceSession implements Fido2UserInterfaceSessi
   ): Promise<BrowserFido2UserInterfaceSession> {
     return new BrowserFido2UserInterfaceSession(
       authService,
-      fallbackSupported,
+      fallbackSupported === true,
       tab,
       abortController,
     );

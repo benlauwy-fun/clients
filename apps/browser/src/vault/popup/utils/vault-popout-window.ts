@@ -170,15 +170,17 @@ async function openFido2Popout(
   },
 ): Promise<chrome.windows.Window["id"]> {
   const { sessionId, fallbackSupported, senderUrl } = options;
-  let promptWindowPath =
-    "popup/index.html#/fido2" +
-    `?sessionId=${sessionId}` +
-    `&fallbackSupported=${fallbackSupported}` +
-    `&senderTabId=${senderTab.id}`;
+  const queryParams = new URLSearchParams({
+    sessionId,
+    fallbackSupported: String(fallbackSupported === true),
+    senderTabId: String(senderTab.id),
+  });
 
   if (senderUrl) {
-    promptWindowPath += `&senderUrl=${encodeURIComponent(senderUrl)}`;
+    queryParams.set("senderUrl", senderUrl);
   }
+
+  const promptWindowPath = `popup/index.html#/fido2?${queryParams.toString()}`;
 
   const popoutWindow = await BrowserPopupUtils.openPopout(promptWindowPath, {
     singleActionKey: `${VaultPopoutType.fido2Popout}_${sessionId}`,
