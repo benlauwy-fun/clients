@@ -386,6 +386,47 @@ describe("AccessRuleEditComponent: load, collections, and submit", () => {
     ]);
   });
 
+  it("keeps the rule's collections the editor can't see when saving an unrelated edit", async () => {
+    // col-9 is on the rule but not in the editor's collection list.
+    await setup({ params: { accessRuleId: "11111111-1111-1111-1111-111111111111" } }, {
+      id: "11111111-1111-1111-1111-111111111111",
+      name: "Production access",
+      collections: ["col-1", "col-9"],
+      conditions: [],
+    } as unknown as AccessRuleView);
+
+    expect(controls().collections.value.map((i) => i.id)).toEqual(["col-1"]);
+    expect(component["hiddenCollectionCount"]()).toBe(1);
+
+    controls().name.setValue("Production access (fixed)");
+    await component["submit"]();
+
+    expect(pamApi.updateAccessRule).toHaveBeenCalledTimes(1);
+    const [, , request] = pamApi.updateAccessRule.mock.calls[0];
+    expect(request.collections).toEqual(["col-1", "col-9"]);
+  });
+
+  it("keeps every stored ip_allowlist condition when saving an unrelated edit", async () => {
+    await setup({ params: { accessRuleId: "11111111-1111-1111-1111-111111111111" } }, {
+      id: "11111111-1111-1111-1111-111111111111",
+      name: "Production access",
+      collections: ["col-1"],
+      conditions: [
+        { kind: "ip_allowlist", cidrs: ["10.0.0.0/8"] },
+        { kind: "ip_allowlist", cidrs: ["192.168.0.0/16"] },
+      ],
+    } as unknown as AccessRuleView);
+
+    controls().description.setValue("updated description");
+    await component["submit"]();
+
+    const [, , request] = pamApi.updateAccessRule.mock.calls[0];
+    expect(request.conditions).toEqual([
+      { kind: "ip_allowlist", cidrs: ["10.0.0.0/8"] },
+      { kind: "ip_allowlist", cidrs: ["192.168.0.0/16"] },
+    ]);
+  });
+
   it("submits the IDs of the collections held in the form control", async () => {
     await setup({});
 

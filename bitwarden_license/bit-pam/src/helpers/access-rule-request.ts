@@ -6,6 +6,7 @@ import {
   type AccessRuleView,
   isHumanApproval,
   isIpAllowlist,
+  isKnownAccessCondition,
 } from "../abstractions/access-rule";
 
 import {
@@ -72,12 +73,37 @@ export function accessRuleToFormValue(rule: AccessRuleView): AccessRuleFormPatch
 }
 
 /**
- * `unknownConditions`, kinds this client doesn't model, are appended unchanged so editing an
- * unrelated field never drops them.
+ * The rule's conditions the edit form doesn't show: kinds this client doesn't model, and every
+ * `ip_allowlist` after the first, since the form edits only one.
+ */
+export function conditionsHiddenFromForm(rule: AccessRuleView): AccessCondition[] {
+  const firstIpAllowlist = rule.conditions?.find(isIpAllowlist);
+  return (
+    rule.conditions?.filter(
+      (c) => !isKnownAccessCondition(c) || (isIpAllowlist(c) && c !== firstIpAllowlist),
+    ) ?? []
+  );
+}
+
+/**
+ * The rule's collections missing from `visibleIds`, the ones the editor can see. The update
+ * replaces the rule's whole collection list, so these must go back in the request.
+ */
+export function collectionIdsHiddenFromForm(
+  rule: AccessRuleView,
+  visibleIds: ReadonlySet<string>,
+): CollectionId[] {
+  return rule.collections.filter((id) => !visibleIds.has(id as unknown as string));
+}
+
+/**
+ * `hiddenConditions` and `hiddenCollectionIds`, the parts of the rule the form doesn't show, are
+ * appended unchanged so editing an unrelated field never drops them.
  */
 export function formValueToRequest(
   value: AccessRuleFormValue,
-  unknownConditions: AccessCondition[],
+  hiddenConditions: AccessCondition[],
+  hiddenCollectionIds: CollectionId[] = [],
 ): AccessRuleAddEditRequest {
   const conditions: AccessCondition[] = [];
 
@@ -92,13 +118,18 @@ export function formValueToRequest(
     });
   }
 
-  conditions.push(...unknownConditions);
+  conditions.push(...hiddenConditions);
+
+  const collections = new Set<CollectionId>([
+    ...value.collections.map((i) => i.id as unknown as CollectionId),
+    ...hiddenCollectionIds,
+  ]);
 
   return {
     name: value.name,
     description: value.description.length === 0 ? undefined : value.description,
     conditions,
-    collections: value.collections.map((i) => i.id as unknown as CollectionId),
+    collections: [...collections],
     defaultLeaseDurationSeconds: value.defaultLeaseDurationSeconds,
     maxLeaseDurationSeconds:
       value.maxLeaseDurationSeconds === NO_DURATION_CAP ? undefined : value.maxLeaseDurationSeconds,
