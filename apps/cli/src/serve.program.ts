@@ -23,6 +23,12 @@ export class ServeProgram extends BaseProgram {
       .option("--hostname <hostname>", "The hostname to bind your API webserver to.")
       .option("--port <port>", "The port to run your API webserver on.")
       .option(
+        "--allowed-host <hostname>",
+        "An extra DNS name, without port, that clients may use in the Host header. Repeat for more names.",
+        (value: string, previous: string[]) => previous.concat([value]),
+        [],
+      )
+      .option(
         "--disable-origin-protection",
         "If set, allows requests with origin header. Warning, this option exists for backwards compatibility reasons and exposes your environment to known CSRF attacks.",
       )
@@ -31,6 +37,10 @@ export class ServeProgram extends BaseProgram {
         writeLn("");
         writeLn("    Default hostname is `localhost`.");
         writeLn("    Use hostname `all` for no hostname binding.");
+        writeLn(
+          "    With hostname `all`, requests must use an IP address, `localhost` or this machine's",
+        );
+        writeLn("    hostname in the Host header. Use `--allowed-host` to accept other names.");
         writeLn("    Default port is `8087`.");
         writeLn("");
         writeLn("  Examples:");
@@ -38,6 +48,7 @@ export class ServeProgram extends BaseProgram {
         writeLn("    bw serve");
         writeLn("    bw serve --port 8080");
         writeLn("    bw serve --hostname bwapi.mydomain.com --port 80");
+        writeLn("    bw serve --hostname all --allowed-host bw-cli");
         writeLn("", true);
       })
       .action(async (cmd) => {

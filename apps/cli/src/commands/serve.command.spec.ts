@@ -3,14 +3,19 @@ import type { Context, Next } from "koa";
 
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 
-import { buildOriginProtectionMiddleware, buildServeAllowedHosts } from "./serve.command";
+import {
+  buildOriginProtectionMiddleware,
+  buildServeAllInterfacesHostCheck,
+  buildServeAllowedHosts,
+} from "./serve.command";
 
 describe("buildOriginProtectionMiddleware", () => {
   const logService = mock<LogService>();
   const allowedHosts = new Set(["localhost:8087", "127.0.0.1:8087", "[::1]:8087"]);
+  const isHostAllowed = (host: string) => allowedHosts.has(host.toLowerCase());
   const middleware = buildOriginProtectionMiddleware({
     protectOrigin: true,
-    allowedHosts,
+    isHostAllowed,
     logService,
   });
 
@@ -72,7 +77,7 @@ describe("buildOriginProtectionMiddleware", () => {
     it("passes through any request regardless of headers", async () => {
       const passThrough = buildOriginProtectionMiddleware({
         protectOrigin: false,
-        allowedHosts,
+        isHostAllowed,
         logService,
       });
       const ctx = mock<Context>({
@@ -86,34 +91,86 @@ describe("buildOriginProtectionMiddleware", () => {
     });
   });
 
-  describe("when allowedHosts is null (--hostname all)", () => {
-    const hostAllowlistDisabled = buildOriginProtectionMiddleware({
+  describe("with the --hostname all host check", () => {
+    const allInterfaces = buildOriginProtectionMiddleware({
       protectOrigin: true,
-      allowedHosts: null,
+      isHostAllowed: buildServeAllInterfacesHostCheck(8087, "workstation"),
       logService,
     });
 
-    it("allows request with arbitrary Host and no Origin (Layer 1 disabled)", async () => {
+    it("blocks DNS-rebound request with a foreign DNS name and no Origin", async () => {
+      const ctx = mock<Context>({ headers: { host: "evil.example:8087", origin: undefined } });
+      const next = jest.fn<Promise<void>, []>();
+
+      await allInterfaces(ctx, next as unknown as Next);
+
+      expect(ctx.status).toBe(403);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("allows request to a LAN IP with no Origin", async () => {
       const ctx = mock<Context>({ headers: { host: "192.168.1.5:8087", origin: undefined } });
       const next = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
 
-      await hostAllowlistDisabled(ctx, next as unknown as Next);
+      await allInterfaces(ctx, next as unknown as Next);
 
       expect(next).toHaveBeenCalled();
       expect(ctx.status).not.toBe(403);
     });
 
-    it("still blocks disallowed Origin (Layer 2 remains active)", async () => {
+    it("still blocks requests with an Origin header", async () => {
       const ctx = mock<Context>({
         headers: { host: "192.168.1.5:8087", origin: "https://evil.example" },
       });
       const next = jest.fn<Promise<void>, []>();
 
-      await hostAllowlistDisabled(ctx, next as unknown as Next);
+      await allInterfaces(ctx, next as unknown as Next);
 
       expect(ctx.status).toBe(403);
       expect(next).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("buildServeAllInterfacesHostCheck", () => {
+  const isHostAllowed = buildServeAllInterfacesHostCheck(8087, "WorkStation", ["bw-cli"]);
+
+  it.each([
+    "127.0.0.1:8087",
+    "192.168.1.5:8087",
+    "[::1]:8087",
+    "[fe80::1]:8087",
+    "localhost:8087",
+    "LOCALHOST:8087",
+    "workstation:8087",
+    "bw-cli:8087",
+  ])("allows %s", (host) => {
+    expect(isHostAllowed(host)).toBe(true);
+  });
+
+  it.each([
+    "evil.example:8087",
+    "127.0.0.1.evil.example:8087",
+    "localhost.evil.example:8087",
+    "127.0.0.1:9999",
+    "127.0.0.1",
+    "localhost",
+    "::1:8087",
+    "[evil.example]:8087",
+    "127.0.0.1:8087:8087",
+    "",
+  ])("blocks %s", (host) => {
+    expect(isHostAllowed(host)).toBe(false);
+  });
+
+  it("allows hosts without a port on port 80 and 443", () => {
+    expect(buildServeAllInterfacesHostCheck(80, "workstation")("10.0.0.2")).toBe(true);
+    expect(buildServeAllInterfacesHostCheck(443, "workstation")("localhost")).toBe(true);
+    expect(buildServeAllInterfacesHostCheck(80, "workstation")("evil.example")).toBe(false);
+  });
+
+  it("ignores an empty machine hostname", () => {
+    expect(buildServeAllInterfacesHostCheck(8087, "")(":8087")).toBe(false);
   });
 });
 
@@ -154,5 +211,11 @@ describe("buildServeAllowedHosts", () => {
     expect(hosts.has("localhost")).toBe(false);
     expect(hosts.has("127.0.0.1")).toBe(false);
     expect(hosts.has("[::1]")).toBe(false);
+  });
+
+  it("includes extra hostnames", () => {
+    const hosts = buildServeAllowedHosts("localhost", 8087, ["BW-CLI"]);
+    expect(hosts.has("bw-cli:8087")).toBe(true);
+    expect(hosts.has("evil.example:8087")).toBe(false);
   });
 });

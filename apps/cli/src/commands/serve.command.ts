@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import http from "node:http";
-import net from "node:net";
+import net, { isIPv4, isIPv6 } from "node:net";
+import { hostname as machineHostname } from "node:os";
 
 import { Router } from "@koa/router";
 import { OptionValues } from "commander";
@@ -17,25 +18,54 @@ import { Response } from "../models/response";
 import { OssServeConfigurator } from "../oss-serve-configurator";
 import { ServiceContainer } from "../service-container/service-container";
 
-export function buildServeAllowedHosts(hostname: string, port: number): Set<string> {
-  const entries = [
-    `localhost:${port}`,
-    `127.0.0.1:${port}`,
-    `[::1]:${port}`,
-    `${hostname}:${port}`,
-  ];
+export function buildServeAllowedHosts(
+  hostname: string,
+  port: number,
+  extraHostnames: readonly string[] = [],
+): Set<string> {
+  const names = ["localhost", "127.0.0.1", "[::1]", hostname, ...extraHostnames];
+  const entries = names.map((name) => `${name}:${port}`);
   if (port === 80 || port === 443) {
-    entries.push("localhost", "127.0.0.1", "[::1]", hostname);
+    entries.push(...names);
   }
   return new Set(entries.map((entry) => entry.toLowerCase()));
 }
 
+/**
+ * Host check for `--hostname all`. The server is reachable on every local address, so any IP
+ * literal is accepted, but DNS names are limited to `localhost`, the machine hostname and
+ * `extraHostnames`. A DNS rebinding page always sends its own DNS name as the Host.
+ */
+export function buildServeAllInterfacesHostCheck(
+  port: number,
+  localHostname: string,
+  extraHostnames: readonly string[] = [],
+): (host: string) => boolean {
+  const allowedNames = new Set(
+    ["localhost", localHostname, ...extraHostnames]
+      .filter((name) => !Utils.isNullOrEmpty(name))
+      .map((name) => name.toLowerCase()),
+  );
+  return (host) => {
+    const match = /^(\[[^\]]+\]|[^:[\]]+)(?::(\d+))?$/.exec(host.toLowerCase());
+    if (match == null) {
+      return false;
+    }
+    const [, name, hostPort] = match;
+    const portAllowed =
+      hostPort === undefined ? port === 80 || port === 443 : Number(hostPort) === port;
+    const nameAllowed =
+      allowedNames.has(name) || isIPv4(name) || (name.startsWith("[") && isIPv6(name.slice(1, -1)));
+    return portAllowed && nameAllowed;
+  };
+}
+
 function rejectIfHostNotAllowed(
   ctx: Context,
-  allowedHosts: ReadonlySet<string>,
+  isHostAllowed: (host: string) => boolean,
   logService: LogService,
 ): boolean {
-  if (allowedHosts.has((ctx.headers.host ?? "").toLowerCase())) {
+  if (isHostAllowed(ctx.headers.host ?? "")) {
     return false;
   }
   ctx.status = 403;
@@ -58,16 +88,13 @@ function rejectIfOriginPresent(ctx: Context, logService: LogService): boolean {
 
 export function buildOriginProtectionMiddleware(opts: {
   protectOrigin: boolean;
-  allowedHosts: ReadonlySet<string> | null;
+  isHostAllowed: (host: string) => boolean;
   logService: LogService;
 }): (ctx: Context, next: Next) => Promise<void> {
   return async (ctx, next) => {
     if (opts.protectOrigin) {
       // Guards are independent; order does not affect correctness.
-      if (
-        opts.allowedHosts !== null &&
-        rejectIfHostNotAllowed(ctx, opts.allowedHosts, opts.logService)
-      ) {
+      if (rejectIfHostNotAllowed(ctx, opts.isHostAllowed, opts.logService)) {
         return;
       }
       if (rejectIfOriginPresent(ctx, opts.logService)) {
@@ -105,9 +132,14 @@ export class ServeCommand {
       }`,
     );
 
-    // `--hostname all` binds every interface, so a LAN client may legitimately
-    // reach the server via any local IP.
-    const ALLOWED_HOSTS = hostname === "all" ? null : buildServeAllowedHosts(hostname, port);
+    const extraHostnames: string[] = options.allowedHost ?? [];
+    let isHostAllowed: (host: string) => boolean;
+    if (hostname === "all") {
+      isHostAllowed = buildServeAllInterfacesHostCheck(port, machineHostname(), extraHostnames);
+    } else {
+      const allowedHosts = buildServeAllowedHosts(hostname, port, extraHostnames);
+      isHostAllowed = (host) => allowedHosts.has(host.toLowerCase());
+    }
 
     const server = new koa();
     const router = new Router();
@@ -118,7 +150,7 @@ export class ServeCommand {
       .use(
         buildOriginProtectionMiddleware({
           protectOrigin,
-          allowedHosts: ALLOWED_HOSTS,
+          isHostAllowed,
           logService: this.serviceContainer.logService,
         }),
       )
