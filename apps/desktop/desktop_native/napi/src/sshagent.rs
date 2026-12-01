@@ -84,7 +84,7 @@ pub mod sshagent {
                     .as_ref()
                     .is_some_and(|s| s.is_forwarding),
                 namespace: r.namespace.map(Into::into),
-                host_fingerprint: r.connection.session_bind.map(|s| s.host_fingerprint),
+                host_fingerprint: r.connection.session_bind.and_then(|s| s.host_fingerprint),
             }
         }
     }

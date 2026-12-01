@@ -398,7 +398,7 @@ mod tests {
                 process_name: Some("test-process".to_string()),
                 session_bind: Some(SessionBindContext {
                     is_forwarding: true,
-                    host_fingerprint: "test-fingerprint".to_string(),
+                    host_fingerprint: Some("test-fingerprint".to_string()),
                 }),
             },
             Some(SIGNamespace::Unsupported),

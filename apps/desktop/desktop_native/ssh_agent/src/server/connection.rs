@@ -300,7 +300,9 @@ async fn handle_sign_request<K: KeyStore, A: AuthPolicy>(
             } else {
                 Some(SessionBindContext {
                     is_forwarding: session_bind_state.is_forwarding,
-                    host_fingerprint: session_bind_state.host_fingerprint.clone(),
+                    host_fingerprint: session_bind_state
+                        .is_bound_to_latest_session(&data, &public_key.blob)
+                        .then(|| session_bind_state.host_fingerprint.clone()),
                 })
             },
         },
@@ -362,8 +364,8 @@ mod tests {
     use crate::server::test_common::{
         make_minimal_ed25519_blob, make_session_bind_payload_ecdsa,
         make_session_bind_payload_ed25519, make_session_bind_payload_host_certificate,
-        make_session_bind_payload_unsupported_host_key, make_sign_request_msg, write_ssh_string,
-        AlwaysAllowPolicy,
+        make_session_bind_payload_unsupported_host_key, make_sign_request_msg,
+        make_userauth_request, write_ssh_string, AlwaysAllowPolicy,
     };
 
     fn make_minimal_rsa_blob() -> Vec<u8> {
@@ -884,7 +886,8 @@ mod tests {
         assert!(!expected_fingerprint.is_empty());
 
         let blob = make_minimal_ed25519_blob();
-        let msg = make_sign_request_msg(&blob, b"test data", 0);
+        let data = make_userauth_request(&[0x42u8; 32], &blob, None);
+        let msg = make_sign_request_msg(&blob, &data, 0);
 
         let mut keystore = MockKeyStore::new();
         keystore
@@ -906,13 +909,130 @@ mod tests {
                     .connection
                     .session_bind
                     .as_ref()
-                    .map(|s| s.host_fingerprint.as_str()),
+                    .and_then(|s| s.host_fingerprint.as_deref()),
                 Some(expected_fingerprint.as_str()),
                 "host_fingerprint must propagate to auth request"
             );
         } else {
             panic!("expected Sign auth request to be captured");
         }
+    }
+
+    // Binds `binds` (each `(session id, is_forwarding)` with a fresh host key), sends a sign
+    // request for `data`, and returns the host fingerprint passed to the auth policy.
+    async fn fingerprint_for_sign_after_binds(
+        binds: &[([u8; 32], bool)],
+        data: &[u8],
+    ) -> Option<String> {
+        use ssh_key::{private::Ed25519Keypair, rand_core::OsRng};
+
+        let mut state = SessionBindState::default();
+        for (session_id, is_forwarding) in binds {
+            let keypair = Ed25519Keypair::random(&mut OsRng);
+            let bind = make_session_bind_payload_ed25519(&keypair, session_id, *is_forwarding);
+            let ext = make_extension_payload(b"session-bind@openssh.com", &bind);
+            assert_eq!(
+                super::handle_extension_message(&ext, &mut state),
+                super::Response::Continue(vec![SUCCESS])
+            );
+        }
+
+        let blob = make_minimal_ed25519_blob();
+        let msg = make_sign_request_msg(&blob, data, 0);
+        let mut keystore = MockKeyStore::new();
+        keystore
+            .expect_get_private_key()
+            .once()
+            .returning(|_| Ok(None));
+        let capturing_policy = Arc::new(CapturingAuthPolicy {
+            captured: std::sync::Mutex::new(None),
+        });
+
+        let _ =
+            super::handle_message(&msg, None, &state, &Arc::new(keystore), &capturing_policy).await;
+
+        let captured = capturing_policy.captured.lock().unwrap();
+        let Some(AuthRequest::Sign(sign_req)) = captured.as_ref() else {
+            panic!("expected Sign auth request to be captured");
+        };
+        let session_bind = sign_req
+            .connection
+            .session_bind
+            .as_ref()
+            .expect("session_bind must be present after a bind");
+        session_bind.host_fingerprint.clone()
+    }
+
+    #[tokio::test]
+    async fn forwarded_sign_for_a_different_session_has_no_host_fingerprint() {
+        let blob = make_minimal_ed25519_blob();
+        let data = make_userauth_request(&[0x03u8; 32], &blob, None);
+        let fingerprint =
+            fingerprint_for_sign_after_binds(&[([0x01u8; 32], true), ([0x02u8; 32], true)], &data)
+                .await;
+        assert_eq!(fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn forwarded_sign_for_an_earlier_session_has_no_host_fingerprint() {
+        let blob = make_minimal_ed25519_blob();
+        let data = make_userauth_request(&[0x01u8; 32], &blob, None);
+        let fingerprint =
+            fingerprint_for_sign_after_binds(&[([0x01u8; 32], true), ([0x02u8; 32], true)], &data)
+                .await;
+        assert_eq!(fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn forwarded_sign_of_non_userauth_data_has_no_host_fingerprint() {
+        let fingerprint =
+            fingerprint_for_sign_after_binds(&[([0x01u8; 32], true)], b"test data").await;
+        assert_eq!(fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn sign_with_a_different_key_than_the_userauth_request_has_no_host_fingerprint() {
+        let data = make_userauth_request(&[0x01u8; 32], b"another key", None);
+        let fingerprint = fingerprint_for_sign_after_binds(&[([0x01u8; 32], true)], &data).await;
+        assert_eq!(fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn forwarded_sign_for_the_latest_session_has_host_fingerprint() {
+        let blob = make_minimal_ed25519_blob();
+        let data = make_userauth_request(&[0x02u8; 32], &blob, None);
+        let fingerprint =
+            fingerprint_for_sign_after_binds(&[([0x01u8; 32], true), ([0x02u8; 32], true)], &data)
+                .await;
+        assert!(fingerprint.is_some());
+    }
+
+    #[test]
+    fn session_bind_after_authentication_bind_closes_connection() {
+        use ssh_key::{private::Ed25519Keypair, rand_core::OsRng};
+
+        let mut state = SessionBindState::default();
+        let first = make_session_bind_payload_ed25519(
+            &Ed25519Keypair::random(&mut OsRng),
+            &[0x01u8; 32],
+            false,
+        );
+        let ext1 = make_extension_payload(b"session-bind@openssh.com", &first);
+        assert_eq!(
+            super::handle_extension_message(&ext1, &mut state),
+            super::Response::Continue(vec![SUCCESS])
+        );
+
+        let second = make_session_bind_payload_ed25519(
+            &Ed25519Keypair::random(&mut OsRng),
+            &[0x02u8; 32],
+            true,
+        );
+        let ext2 = make_extension_payload(b"session-bind@openssh.com", &second);
+        assert_eq!(
+            super::handle_extension_message(&ext2, &mut state),
+            super::Response::RespondThenClose(vec![FAILURE])
+        );
     }
 
     #[tokio::test]
@@ -1258,7 +1378,12 @@ mod tests {
                 "{curve:?} bind should verify"
             );
 
-            client.write_all(&framed_sign_request()).await.unwrap();
+            let blob = make_minimal_ed25519_blob();
+            let data = make_userauth_request(&[0x42u8; 32], &blob, None);
+            client
+                .write_all(&framed(&make_sign_request_msg(&blob, &data, 0)))
+                .await
+                .unwrap();
             // Key is not in the keystore, so the sign itself fails after authorization.
             assert_eq!(read_frame(&mut client).await, Some(vec![FAILURE]));
 
@@ -1276,7 +1401,7 @@ mod tests {
                 .as_ref()
                 .expect("forwarded context must be present");
             assert!(bind.is_forwarding, "{curve:?} must be forwarded");
-            assert_eq!(bind.host_fingerprint, expected_fingerprint);
+            assert_eq!(bind.host_fingerprint, Some(expected_fingerprint));
         }
     }
 

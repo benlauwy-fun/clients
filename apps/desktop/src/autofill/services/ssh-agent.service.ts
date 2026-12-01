@@ -459,8 +459,10 @@ export class SshAgentService implements OnDestroy {
   }
 
   // Builds the cache's key for storing RememberUntilLock authorizations.
-  // The agent supplies a fingerprint whenever it verified a session-bind@openssh.com extension.
-  // These are the four cache key formats and the scenarios that lead to them:
+  // The agent supplies a fingerprint only when it verified a session-bind@openssh.com extension
+  // and the signed data is a user authentication for the latest bound session. Otherwise the
+  // request can't be attributed to a host. These are the four cache key formats and the
+  // scenarios that lead to them:
   //
   //   # | isForwarded | fingerprint | cache key
   //   --|-------------|-------------|----------------
@@ -470,7 +472,8 @@ export class SshAgentService implements OnDestroy {
   //   4 | false       | absent      | local
   //
   // 1. Agent forwarded request to a host (`ssh -A <host>`)
-  // 2. Only reachable if an error happens in IPC.
+  // 2. Forwarded request whose data isn't a user authentication for the bound session (another
+  //    session, or a git/file signature). It always prompts and is never remembered.
   // 3. Non-forwarded request to a host (`ssh <host>`)
   // 4. Sign request without a host. (e.g. Local git/file signing)
   private static authorizedHostsCacheKey(
@@ -483,7 +486,7 @@ export class SshAgentService implements OnDestroy {
       return `${scope}:${hostFingerprint}`;
     }
 
-    // defensive check- in practice, isForwarded is only populated when hostFingerprint is also provided.
+    // A forwarded request without a fingerprint can't be tied to a host, so it is never cached.
     if (isForwarded) {
       return undefined;
     }
@@ -541,9 +544,8 @@ export class SshAgentService implements OnDestroy {
       case SshAgentPromptType.RememberUntilLock: {
         const key = SshAgentService.authorizedHostsCacheKey(isForwarded, hostFingerprint);
 
-        // defensive check. The API for the agent doesn't allow `key` to not be defined, thus if an IPC
-        // error resulted in the key not being defined, then without this guard we'd
-        // silently approve forwarded requests to any host for this vault item.
+        // A forwarded request the agent couldn't tie to its bound host has no key. It must
+        // prompt; otherwise a forwarded host could reuse an approval to sign for any destination.
         if (!key) {
           this.logAuthorizationDecision(scope, promptType, "prompting- no host key from request.");
           return true;

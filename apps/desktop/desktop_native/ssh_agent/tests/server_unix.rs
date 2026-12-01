@@ -9,13 +9,14 @@ mod common;
 use common::{
     agent_with_keys, always_approving_agent, always_denying_agent, counting_approving_agent,
     framed_invalid_session_bind_extension, framed_request_identities,
-    framed_session_bind_extension, framed_session_bind_extension_with_key, framed_sign_request,
+    framed_session_bind_extension, framed_session_bind_extension_with_key,
+    framed_session_bind_extension_with_session, framed_sign_request,
     framed_unsupported_host_key_session_bind_extension, init_tracing, parse_first_key_name,
     parse_sign_response_algorithm, random_ecdsa_host_key, read_framed_response,
     read_framed_response_or_eof, test_ecdsa_p256_key, test_ecdsa_p256_key_blob,
     test_ecdsa_p384_key, test_ecdsa_p384_key_blob, test_ecdsa_p521_key, test_ecdsa_p521_key_blob,
     test_ed25519_key, test_ed25519_key_blob, test_rsa_key, test_rsa_key_blob,
-    unsupported_dsa_key_blob, MockApprovalRequester,
+    unsupported_dsa_key_blob, userauth_request, MockApprovalRequester, TEST_SESSION_ID,
 };
 use ssh_agent::{BitwardenSSHAgent, InMemoryEncryptedKeyStore};
 
@@ -569,7 +570,9 @@ async fn assert_ecdsa_session_bind_reaches_approval_layer(
                 .connection
                 .session_bind
                 .as_ref()
-                .is_some_and(|s| s.is_forwarding && s.host_fingerprint == expected_fingerprint)
+                .is_some_and(|s| {
+                    s.is_forwarding && s.host_fingerprint.as_ref() == Some(&expected_fingerprint)
+                })
         })
         .returning(|_| Ok(true));
 
@@ -588,7 +591,7 @@ async fn assert_ecdsa_session_bind_reaches_approval_layer(
     stream
         .write_all(&framed_sign_request(
             &test_ed25519_key_blob(),
-            b"test data",
+            &userauth_request(&TEST_SESSION_ID, &test_ed25519_key_blob()),
             0,
         ))
         .await?;
@@ -877,6 +880,143 @@ async fn test_list_request_uninitialized_keystore_denied_returns_failure() {
         response[0], 5,
         "expected FAILURE when list callback is denied"
     );
+
+    agent.stop();
+}
+
+/// Runs `binds` then one sign request for `data` on a fresh connection and returns the host
+/// fingerprint the approval layer saw, or `None` if the sign request never reached approval.
+async fn approval_fingerprint_after_binds(
+    binds: &[Vec<u8>],
+    data: &[u8],
+) -> anyhow::Result<Option<Option<String>>> {
+    use std::sync::{Arc, Mutex};
+
+    let seen: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
+    let seen_in_requester = seen.clone();
+    let mut requester = MockApprovalRequester::new();
+    requester
+        .expect_request_sign_approval()
+        .once()
+        .returning(move |req| {
+            let session_bind = req.sign_request.connection.session_bind;
+            assert!(session_bind.as_ref().is_some_and(|s| s.is_forwarding));
+            if let Ok(mut seen) = seen_in_requester.lock() {
+                *seen = Some(session_bind.and_then(|s| s.host_fingerprint));
+            }
+            Ok(true)
+        });
+
+    let mut agent = BitwardenSSHAgent::new(InMemoryEncryptedKeyStore::new(), requester);
+    agent.replace(vec![test_ed25519_key()])?;
+    agent.start()?;
+
+    let mut stream = UnixStream::connect(test_socket_path()).await?;
+    for bind in binds {
+        stream.write_all(bind).await?;
+        assert_eq!(read_framed_response(&mut stream).await, vec![6u8]);
+    }
+    stream
+        .write_all(&framed_sign_request(&test_ed25519_key_blob(), data, 0))
+        .await?;
+    assert_eq!(read_framed_response(&mut stream).await[0], 14);
+
+    agent.stop();
+    let fingerprint = seen
+        .lock()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?
+        .clone();
+    Ok(fingerprint)
+}
+
+fn forwarded_rebind_to_git_host() -> anyhow::Result<(Vec<Vec<u8>>, String)> {
+    use ssh_key::{rand_core::OsRng, Algorithm, HashAlg, PrivateKey};
+
+    let first_hop = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)?;
+    let git_host = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)?;
+    let git_fingerprint = git_host
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+    let binds = vec![
+        framed_session_bind_extension_with_session(&first_hop, &[0x01u8; 32], true),
+        framed_session_bind_extension_with_session(&git_host, &[0x02u8; 32], true),
+    ];
+    Ok((binds, git_fingerprint))
+}
+
+#[serial]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_forwarded_sign_for_other_session_has_no_host_fingerprint() {
+    setup();
+    let (binds, _) = forwarded_rebind_to_git_host().unwrap();
+    let data = userauth_request(&[0x03u8; 32], &test_ed25519_key_blob());
+
+    assert_eq!(
+        approval_fingerprint_after_binds(&binds, &data)
+            .await
+            .unwrap(),
+        Some(None)
+    );
+}
+
+#[serial]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_forwarded_non_userauth_sign_has_no_host_fingerprint() {
+    setup();
+    let (binds, _) = forwarded_rebind_to_git_host().unwrap();
+
+    assert_eq!(
+        approval_fingerprint_after_binds(&binds, b"SSHSIG arbitrary data")
+            .await
+            .unwrap(),
+        Some(None)
+    );
+}
+
+#[serial]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_forwarded_userauth_for_latest_session_has_host_fingerprint() {
+    setup();
+    let (binds, git_fingerprint) = forwarded_rebind_to_git_host().unwrap();
+    let data = userauth_request(&[0x02u8; 32], &test_ed25519_key_blob());
+
+    assert_eq!(
+        approval_fingerprint_after_binds(&binds, &data)
+            .await
+            .unwrap(),
+        Some(Some(git_fingerprint))
+    );
+}
+
+#[serial]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_rebind_after_authentication_bind_closes_connection() {
+    setup();
+    let (mut agent, approvals) = counting_approving_agent(vec![test_ed25519_key()]);
+    agent.start().unwrap();
+
+    let mut stream = UnixStream::connect(test_socket_path()).await.unwrap();
+
+    stream
+        .write_all(&framed_session_bind_extension(false))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_framed_response_or_eof(&mut stream).await,
+        Some(vec![6u8])
+    );
+
+    stream
+        .write_all(&framed_session_bind_extension(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_framed_response_or_eof(&mut stream).await,
+        Some(vec![5u8])
+    );
+    assert_eq!(read_framed_response_or_eof(&mut stream).await, None);
+    assert_eq!(approvals.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     agent.stop();
 }
