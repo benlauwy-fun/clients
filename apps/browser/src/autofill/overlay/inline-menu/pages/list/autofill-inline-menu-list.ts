@@ -43,12 +43,19 @@ import {
 } from "../../abstractions/autofill-inline-menu-list";
 import { AutofillInlineMenuPageElement } from "../shared/autofill-inline-menu-page-element";
 
+/**
+ * How long the inline menu list must be reported as unobscured before fill clicks are accepted.
+ */
+const minimumUnobscuredDurationMs = 500;
+
 export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
   /** Non-null asserted. Set in initAutofillInlineMenuList before any read. */
   private inlineMenuListContainer!: HTMLDivElement;
   /** Non-null asserted. Set in initAutofillInlineMenuList before any read. */
   private passwordGeneratorContainer!: HTMLDivElement;
   private resizeObserver: ResizeObserver;
+  private visibilityObserver?: IntersectionObserver;
+  private unobscuredSince: number | null = null;
   private eventHandlersMemo: { [key: string]: EventListener } = {};
   private ciphers: InlineMenuCipherData[] = [];
   /** Non-null asserted. Set in buildInlineMenuList before any read. */
@@ -144,6 +151,7 @@ export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
       this.inlineMenuListContainer.classList.add("no-animations");
     }
     this.resizeObserver.observe(this.inlineMenuListContainer);
+    this.observeInlineMenuListVisibility();
 
     this.shadowDom.append(linkElement, this.inlineMenuListContainer);
     this.isInitialized = true;
@@ -429,7 +437,11 @@ export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
           regeneratePassword: this.getTranslation("regeneratePassword"),
           characterDescriptors,
         },
-        handleFillPassword: () => this.postMessageToParent({ command: "fillGeneratedPassword" }),
+        handleFillPassword: () => {
+          if (this.isInlineMenuListUnobscured()) {
+            this.postMessageToParent({ command: "fillGeneratedPassword" });
+          }
+        },
         handleRefreshPassword: () =>
           this.postMessageToParent({ command: "refreshGeneratedPassword" }),
       }),
@@ -489,6 +501,10 @@ export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
      * Reject synthetic events (not originating from the user agent)
      */
     if (event && !EventSecurity.isEventTrusted(event)) {
+      return;
+    }
+
+    if (!this.isInlineMenuListUnobscured()) {
       return;
     }
 
@@ -713,8 +729,11 @@ export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
         totpCodeAria: this.getTranslation("totpCodeAria"),
         passkeysText: this.getTranslation("passkeys"),
         passwordsText: this.getTranslation("passwords"),
-        handleFillCipher: (cipher) =>
-          this.triggerFillCipherClickEvent(cipher, !!cipher.login?.passkey),
+        handleFillCipher: (cipher) => {
+          if (this.isInlineMenuListUnobscured()) {
+            this.triggerFillCipherClickEvent(cipher, !!cipher.login?.passkey);
+          }
+        },
         handleViewCipher: (cipher) =>
           this.postMessageToParent({
             command: "viewSelectedCipher",
@@ -1302,7 +1321,7 @@ export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
         /**
          * Reject synthetic events (not originating from the user agent)
          */
-        if (!EventSecurity.isEventTrusted(event)) {
+        if (!EventSecurity.isEventTrusted(event) || !this.isInlineMenuListUnobscured()) {
           return;
         }
 
@@ -1900,6 +1919,61 @@ export class AutofillInlineMenuList extends AutofillInlineMenuPageElement {
       ".inline-menu-list-action, [data-testid='inline-menu-save-login-button'], [data-testid='inline-menu-new-item-button'], [data-fill-cipher], [data-fill-generated-password]",
     ) as HTMLElement;
     firstListElement?.focus();
+  }
+
+  /**
+   * Tracks whether the inline menu list is drawn unobscured, using an IntersectionObserver
+   * with visibility tracking. The browser reports the list as not visible when any content,
+   * including the host page, covers it or when opacity, filter or transform effects apply.
+   * Browsers without visibility tracking skip this check.
+   */
+  private observeInlineMenuListVisibility() {
+    this.visibilityObserver?.disconnect();
+    this.unobscuredSince = null;
+    if (!this.isVisibilityTrackingSupported()) {
+      return;
+    }
+
+    this.visibilityObserver = new IntersectionObserver(this.handleVisibilityObserver, {
+      trackVisibility: true,
+      delay: 100,
+    } as IntersectionObserverInit);
+    this.visibilityObserver.observe(this.inlineMenuListContainer);
+  }
+
+  private handleVisibilityObserver = (entries: IntersectionObserverEntry[]) => {
+    const entry = entries[entries.length - 1] as IntersectionObserverEntry & {
+      isVisible?: boolean;
+    };
+    if (!entry?.isVisible) {
+      this.unobscuredSince = null;
+      return;
+    }
+
+    this.unobscuredSince ??= Date.now();
+  };
+
+  private isVisibilityTrackingSupported(): boolean {
+    return (
+      typeof globalThis.IntersectionObserver === "function" &&
+      typeof globalThis.IntersectionObserverEntry === "function" &&
+      "isVisible" in globalThis.IntersectionObserverEntry.prototype
+    );
+  }
+
+  /**
+   * Identifies whether the inline menu list has been unobscured long enough to accept a fill
+   * click. Guards against a page drawing content over the list to trick the user into clicking it.
+   */
+  private isInlineMenuListUnobscured(): boolean {
+    if (!this.visibilityObserver) {
+      return true;
+    }
+
+    return (
+      this.unobscuredSince !== null &&
+      Date.now() - this.unobscuredSince >= minimumUnobscuredDurationMs
+    );
   }
 
   /**
