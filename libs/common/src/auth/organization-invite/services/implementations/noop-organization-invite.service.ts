@@ -9,6 +9,7 @@ import {
   OpenOrganizationInvite,
   OpenOrgInviteLinkData,
 } from "../../models/open-organization-invite";
+import { ConfirmAccountRecoveryEnrollment } from "../../types/account-recovery-enrollment-consent.type";
 import { OpenOrgInviteAcceptResult } from "../../types/open-org-invite-accept-result.type";
 import { OpenOrgInviteStatusResult } from "../../types/open-org-invite-status-result.type";
 import { OpenOrgInviteUnsealResult } from "../../types/open-org-invite-unseal-result.type";
@@ -59,6 +60,7 @@ export class NoopOrganizationInviteService implements OrganizationInviteService 
     _invite: DirectOrganizationInvite,
     _userId: UserId,
     _postAuthRedirectUrl: string,
+    _confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<boolean> {
     throw new Error(
       "OrganizationInviteService.validateAndAcceptDirectOrgInvite called on NoopOrganizationInviteService — " +
@@ -70,6 +72,7 @@ export class NoopOrganizationInviteService implements OrganizationInviteService 
     _invite: OpenOrganizationInvite,
     _userId: UserId,
     _postAuthRedirectUrl: string,
+    _confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<OpenOrgInviteAcceptResult> {
     throw new Error(
       "OrganizationInviteService.acceptOpenOrgInvite called on NoopOrganizationInviteService — " +

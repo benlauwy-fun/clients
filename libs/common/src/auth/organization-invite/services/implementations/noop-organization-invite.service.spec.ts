@@ -98,13 +98,18 @@ describe("NoopOrganizationInviteService", () => {
 
     it("validateAndAcceptDirectOrgInvite throws", async () => {
       await expectDiMisconfigError("validateAndAcceptDirectOrgInvite", () =>
-        service.validateAndAcceptDirectOrgInvite(directInvite, "user-id" as UserId, "/redirect"),
+        service.validateAndAcceptDirectOrgInvite(
+          directInvite,
+          "user-id" as UserId,
+          "/redirect",
+          jest.fn(),
+        ),
       );
     });
 
     it("acceptOpenOrgInvite throws", async () => {
       await expectDiMisconfigError("acceptOpenOrgInvite", () =>
-        service.acceptOpenOrgInvite(openInvite, "user-id" as UserId, "/redirect"),
+        service.acceptOpenOrgInvite(openInvite, "user-id" as UserId, "/redirect", jest.fn()),
       );
     });
 

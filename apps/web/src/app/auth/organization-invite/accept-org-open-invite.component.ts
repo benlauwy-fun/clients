@@ -23,6 +23,7 @@ import { InputVerbatimDirective } from "@bitwarden/angular/directives/input-verb
 import { EmailCodeSentIcon } from "@bitwarden/assets/svg";
 import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
 import { UserVerificationApiServiceAbstraction } from "@bitwarden/common/auth/abstractions/user-verification/user-verification-api.service.abstraction";
+import { UserVerificationService } from "@bitwarden/common/auth/abstractions/user-verification/user-verification.service.abstraction";
 import { VerifyOTPRequest } from "@bitwarden/common/auth/models/request/verify-otp.request";
 import {
   OpenOrganizationInvite,
@@ -40,6 +41,7 @@ import {
   AnonLayoutWrapperDataService,
   AsyncActionsModule,
   ButtonModule,
+  DialogService,
   FormFieldModule,
   IconModule,
   SpinnerComponent,
@@ -47,18 +49,22 @@ import {
 } from "@bitwarden/components";
 import { I18nPipe } from "@bitwarden/ui-common";
 
+import { accountRecoveryEnrollmentConsentPrompt } from "./account-recovery-enrollment-consent";
+
 /**
  * Render state for `AcceptOrgOpenInviteComponent`, exactly one active at a time.
  * `Loading` is also the terminal state on non-error paths so the spinner stays
  * visible until navigation tears the view down. `Error` is the shared terminal
  * state for every failure the component surfaces. `EmailVerificationOtp` collects
  * an emailed code from a user whose accept failed with `email-not-verified`, then
- * retries the accept.
+ * retries the accept. `ConfirmJoin` asks the signed-in user to explicitly join before any
+ * accept request is sent, so following a link alone never adds the user to an organization.
  */
 export const AcceptOrgOpenInviteViewState = Object.freeze({
   Loading: "loading",
   Error: "error",
   EmailVerificationOtp: "email-verification-otp",
+  ConfirmJoin: "confirm-join",
 } as const);
 export type AcceptOrgOpenInviteViewState =
   (typeof AcceptOrgOpenInviteViewState)[keyof typeof AcceptOrgOpenInviteViewState];
@@ -91,6 +97,8 @@ export class AcceptOrgOpenInviteComponent implements OnInit {
   private readonly configService = inject(ConfigService);
   private readonly formBuilder = inject(FormBuilder);
   private readonly userVerificationApiService = inject(UserVerificationApiServiceAbstraction);
+  private readonly dialogService = inject(DialogService);
+  private readonly userVerificationService = inject(UserVerificationService);
 
   // Template access to the view-state kinds so the `@switch` cases below can compare
   // against symbolic references (`AcceptOrgOpenInviteViewState.Loading`) instead of
@@ -122,6 +130,9 @@ export class AcceptOrgOpenInviteComponent implements OnInit {
 
   // The invite whose accept failed with `email-not-verified`; the OTP submit retries it.
   private readonly inviteAwaitingEmailVerification = signal<OpenOrganizationInvite | null>(null);
+
+  // The invite awaiting the user's explicit join confirmation.
+  protected readonly inviteAwaitingJoinConfirmation = signal<OpenOrganizationInvite | null>(null);
 
   private readonly failedMessage = "openOrgInviteAcceptFailed";
 
@@ -241,7 +252,30 @@ export class AcceptOrgOpenInviteComponent implements OnInit {
     }
 
     const invite = OpenOrganizationInvite.fromLinkDataAndStatus(linkData, status);
-    await this.acceptInviteAndHandleResult(invite);
+    this.inviteAwaitingJoinConfirmation.set(invite);
+    this.viewState.set(AcceptOrgOpenInviteViewState.ConfirmJoin);
+  }
+
+  protected readonly confirmJoin = async (): Promise<void> => {
+    const invite = this.inviteAwaitingJoinConfirmation();
+    if (invite == null) {
+      return;
+    }
+    this.inviteAwaitingJoinConfirmation.set(null);
+    this.viewState.set(AcceptOrgOpenInviteViewState.Loading);
+    try {
+      await this.acceptInviteAndHandleResult(invite);
+    } catch (e) {
+      this.logService.error("AcceptOrgOpenInviteComponent: accept failed.", e);
+      await this.organizationInviteService.clearOpenOrgInvite();
+      await this.renderMappedError("unexpected");
+    }
+  };
+
+  protected async declineJoin(): Promise<void> {
+    this.inviteAwaitingJoinConfirmation.set(null);
+    await this.organizationInviteService.clearOpenOrgInvite();
+    await this.router.navigate(["/"]);
   }
 
   private async acceptInviteAndHandleResult(invite: OpenOrganizationInvite): Promise<void> {
@@ -250,6 +284,7 @@ export class AcceptOrgOpenInviteComponent implements OnInit {
       invite,
       activeUserId,
       this.router.url,
+      accountRecoveryEnrollmentConsentPrompt(this.dialogService, this.userVerificationService),
     );
     await this.handleInviteAcceptResult(result, invite);
   }
@@ -272,6 +307,14 @@ export class AcceptOrgOpenInviteComponent implements OnInit {
         // The toast + navigate home matches the `accepted` path with an `info` variant.
         this.toastService.showToast({
           message: this.i18nService.t("openOrgInviteAcceptAlreadyMember"),
+          variant: "info",
+          timeout: 10000,
+        });
+        await this.router.navigate(["/"]);
+        return;
+      case "account-recovery-enrollment-declined":
+        this.toastService.showToast({
+          message: this.i18nService.t("accountRecoveryEnrollmentDeclined"),
           variant: "info",
           timeout: 10000,
         });

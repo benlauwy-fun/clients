@@ -7756,6 +7756,18 @@
   "openOrgInviteAcceptAlreadyMember": {
     "message": "You are already a member of this organization."
   },
+  "openOrgInviteJoinConfirmation": {
+    "message": "You've been invited to join $ORGANIZATION$. Only join organizations you trust.",
+    "placeholders": {
+      "organization": {
+        "content": "$1",
+        "example": "My Org Name"
+      }
+    }
+  },
+  "accountRecoveryEnrollmentDeclined": {
+    "message": "Invitation not accepted. This organization requires account recovery enrollment to join."
+  },
   "openOrgInviteAcceptEmailDomainNotAllowed": {
     "message": "Emails matching $DOMAIN$ are not allowed in this organization.",
     "placeholders": {

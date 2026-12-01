@@ -1,3 +1,4 @@
+export * from "./account-recovery-enrollment-consent.type";
 export * from "./open-org-invite-accept-result.type";
 export * from "./open-org-invite-status-result.type";
 export * from "./open-org-invite-status.type";

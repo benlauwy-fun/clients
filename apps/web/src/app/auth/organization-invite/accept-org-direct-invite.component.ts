@@ -4,14 +4,17 @@ import { firstValueFrom } from "rxjs";
 
 import { AcceptFlowService } from "@bitwarden/angular/auth/accept-flow";
 import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
+import { UserVerificationService } from "@bitwarden/common/auth/abstractions/user-verification/user-verification.service.abstraction";
 import {
   DirectOrganizationInvite,
   OrganizationInviteService,
 } from "@bitwarden/common/auth/organization-invite";
 import { getUserId } from "@bitwarden/common/auth/services/account.service";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
-import { IconModule, ToastService } from "@bitwarden/components";
+import { DialogService, IconModule, ToastService } from "@bitwarden/components";
 import { I18nPipe } from "@bitwarden/ui-common";
+
+import { accountRecoveryEnrollmentConsentPrompt } from "./account-recovery-enrollment-consent";
 
 @Component({
   templateUrl: "accept-org-direct-invite.component.html",
@@ -26,6 +29,8 @@ export class AcceptOrgDirectInviteComponent implements OnInit {
   private readonly organizationInviteService = inject(OrganizationInviteService);
   private readonly accountService = inject(AccountService);
   private readonly toastService = inject(ToastService);
+  private readonly dialogService = inject(DialogService);
+  private readonly userVerificationService = inject(UserVerificationService);
 
   private readonly failedMessage = "inviteAcceptFailed";
 
@@ -50,6 +55,7 @@ export class AcceptOrgDirectInviteComponent implements OnInit {
       invite,
       activeUserId,
       this.router.url,
+      accountRecoveryEnrollmentConsentPrompt(this.dialogService, this.userVerificationService),
     );
 
     if (!success) {

@@ -59,6 +59,7 @@ import {
   OpenOrganizationInvite,
   OpenOrgInviteLinkData,
 } from "../../models/open-organization-invite";
+import { ConfirmAccountRecoveryEnrollment } from "../../types/account-recovery-enrollment-consent.type";
 import {
   OpenOrgInviteAcceptError,
   OpenOrgInviteAcceptResult,
@@ -172,6 +173,7 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
     invite: DirectOrganizationInvite,
     userId: UserId,
     postAuthRedirectUrl: string,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<boolean> {
     // Creation of a new org
     if (invite.initOrganization) {
@@ -200,7 +202,7 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
     }
 
     // We know the user has already logged in and passed a MP policy check
-    await this.acceptDirectOrgInvite(invite, userId);
+    await this.acceptDirectOrgInvite(invite, userId, confirmAccountRecoveryEnrollment);
     return true;
   }
 
@@ -208,6 +210,7 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
     invite: OpenOrganizationInvite,
     userId: UserId,
     postAuthRedirectUrl: string,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<OpenOrgInviteAcceptResult> {
     // MP-policy detour for open org invites: if the org requires a compliant MP and the
     // user hasn't been through the detour yet (no matching stash), persist + log out
@@ -239,6 +242,17 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
     );
 
     try {
+      if (
+        enrollIntoAccountRecovery &&
+        !(await this.confirmOpenOrgInviteAccountRecoveryEnrollment(
+          invite,
+          confirmAccountRecoveryEnrollment,
+        ))
+      ) {
+        await this.clearOpenOrgInvite();
+        return { kind: "account-recovery-enrollment-declined" };
+      }
+
       await firstValueFrom(
         this.sdkService.userClient$(userId).pipe(
           concatMap(async (sdk) => {
@@ -271,6 +285,29 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
       }
       return acceptError;
     }
+  }
+
+  /**
+   * The SDK encrypts the user key to the org key during accept, so trust and user
+   * verification must happen before the SDK call. The SDK separately checks the fetched
+   * key against the thumbprint bound into the invite secret.
+   */
+  private async confirmOpenOrgInviteAccountRecoveryEnrollment(
+    invite: OpenOrganizationInvite,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
+  ): Promise<boolean> {
+    const orgKeysResponse = await this.organizationApiService.getKeys(invite.organizationId);
+    if (orgKeysResponse == null) {
+      throw new Error(this.i18nService.t("resetPasswordOrgKeysError"));
+    }
+
+    const verification = await confirmAccountRecoveryEnrollment({
+      organizationId: invite.organizationId,
+      organizationName: invite.organizationName,
+      publicKey: Utils.fromB64ToArray(orgKeysResponse.publicKey),
+      serverVerifiesSecret: false,
+    });
+    return verification != null;
   }
 
   /**
@@ -724,8 +761,13 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
   private async acceptDirectOrgInvite(
     invite: DirectOrganizationInvite,
     userId: UserId,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<void> {
-    await this.prepareDirectOrgInviteAcceptRequest(invite, userId).then((request) =>
+    await this.prepareDirectOrgInviteAcceptRequest(
+      invite,
+      userId,
+      confirmAccountRecoveryEnrollment,
+    ).then((request) =>
       this.organizationUserApiService.postOrganizationUserAccept(
         invite.organizationId,
         invite.organizationUserId,
@@ -740,6 +782,7 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
   private async prepareDirectOrgInviteAcceptRequest(
     invite: DirectOrganizationInvite,
     userId: UserId,
+    confirmAccountRecoveryEnrollment: ConfirmAccountRecoveryEnrollment,
   ): Promise<OrganizationUserAcceptRequest> {
     const request = new OrganizationUserAcceptRequest();
     request.token = invite.token;
@@ -752,6 +795,18 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
       }
 
       const orgPublicKey = Utils.fromB64ToArray(orgKeysResponse.publicKey);
+
+      const verification = await confirmAccountRecoveryEnrollment({
+        organizationId: invite.organizationId,
+        organizationName: invite.organizationName,
+        publicKey: orgPublicKey,
+        serverVerifiesSecret: true,
+      });
+      if (verification == null) {
+        throw new Error(this.i18nService.t("accountRecoveryEnrollmentDeclined"));
+      }
+      request.masterPasswordHash = verification.masterPasswordHash;
+      request.otp = verification.otp;
 
       const userKey = await firstValueFrom(this.keyService.userKey$(userId));
       if (userKey == null) {

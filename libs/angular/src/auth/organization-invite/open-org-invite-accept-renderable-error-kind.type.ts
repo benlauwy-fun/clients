@@ -9,8 +9,9 @@ import { OpenOrgInviteAcceptError } from "@bitwarden/common/auth/organization-in
  * Two arms are excluded because they are not rendered by the mapper:
  *   - `already-member`: success-adjacent (toast + navigate)
  *   - `recovery-key-mismatch`: emits a distinct log line then reuses the `unexpected` render
+ *   - `account-recovery-enrollment-declined`: user-initiated (toast + navigate)
  */
 export type OpenOrgInviteAcceptRenderableErrorKind = Exclude<
   OpenOrgInviteAcceptError["kind"],
-  "already-member" | "recovery-key-mismatch"
+  "already-member" | "recovery-key-mismatch" | "account-recovery-enrollment-declined"
 >;
