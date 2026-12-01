@@ -14,6 +14,24 @@ export class StickyPasswordXmlImporter extends BaseImporter implements Importer 
       return Promise.resolve(result);
     }
 
+    const accountsByLoginId = new Map<string, Element>();
+    doc
+      .querySelectorAll("root > Database > Accounts > Account > LoginLinks > Login")
+      .forEach((link) => {
+        const sourceLoginId = link.getAttribute("SourceLoginID");
+        if (sourceLoginId != null && !accountsByLoginId.has(sourceLoginId)) {
+          accountsByLoginId.set(sourceLoginId, link.parentElement.parentElement);
+        }
+      });
+
+    const groupsById = new Map<string, Element>();
+    doc.querySelectorAll("root > Database > Groups > Group").forEach((group) => {
+      const id = group.getAttribute("ID");
+      if (id != null && !groupsById.has(id)) {
+        groupsById.set(id, group);
+      }
+    });
+
     const loginNodes = doc.querySelectorAll("root > Database > Logins > Login");
     Array.from(loginNodes).forEach((loginNode) => {
       const accountId = loginNode.getAttribute("ID");
@@ -34,27 +52,19 @@ export class StickyPasswordXmlImporter extends BaseImporter implements Importer 
       let groupId: string = null;
       let groupText: string = null;
 
-      const accountLogin = doc.querySelector(
-        "root > Database > Accounts > Account > " +
-          'LoginLinks > Login[SourceLoginID="' +
-          accountId +
-          '"]',
-      );
-      if (accountLogin != null) {
-        const account = accountLogin.parentElement.parentElement;
-        if (account != null) {
-          titleText = account.getAttribute("Name");
-          linkText = account.getAttribute("Link");
-          groupId = account.getAttribute("ParentID");
-          notesText = account.getAttribute("Comments");
-          if (!this.isNullOrWhitespace(notesText)) {
-            notesText = notesText.split("/n").join("\n");
-          }
+      const account = accountsByLoginId.get(accountId);
+      if (account != null) {
+        titleText = account.getAttribute("Name");
+        linkText = account.getAttribute("Link");
+        groupId = account.getAttribute("ParentID");
+        notesText = account.getAttribute("Comments");
+        if (!this.isNullOrWhitespace(notesText)) {
+          notesText = notesText.split("/n").join("\n");
         }
       }
 
       if (!this.isNullOrWhitespace(groupId)) {
-        groupText = this.buildGroupText(doc, groupId, "");
+        groupText = this.buildGroupText(groupsById, groupId);
         this.processFolder(result, groupText);
       }
 
@@ -76,15 +86,19 @@ export class StickyPasswordXmlImporter extends BaseImporter implements Importer 
     return Promise.resolve(result);
   }
 
-  buildGroupText(doc: Document, groupId: string, groupText: string): string {
-    const group = doc.querySelector('root > Database > Groups > Group[ID="' + groupId + '"]');
-    if (group == null) {
-      return groupText;
+  buildGroupText(groupsById: Map<string, Element>, groupId: string): string {
+    let groupText = "";
+    const visited = new Set<string>();
+    let group = groupsById.get(groupId);
+    while (group != null && !visited.has(groupId)) {
+      visited.add(groupId);
+      if (!this.isNullOrWhitespace(groupText)) {
+        groupText = "/" + groupText;
+      }
+      groupText = group.getAttribute("Name") + groupText;
+      groupId = group.getAttribute("ParentID");
+      group = groupsById.get(groupId);
     }
-    if (!this.isNullOrWhitespace(groupText)) {
-      groupText = "/" + groupText;
-    }
-    groupText = group.getAttribute("Name") + groupText;
-    return this.buildGroupText(doc, group.getAttribute("ParentID"), groupText);
+    return groupText;
   }
 }
