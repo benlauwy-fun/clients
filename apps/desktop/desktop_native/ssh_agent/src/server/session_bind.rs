@@ -11,6 +11,10 @@ use super::protocol::{parse_userauth_request, read_ssh_string, RSA_SHA2_256, RSA
 /// Maximum number of binds recorded per connection, matching OpenSSH's `AGENT_MAX_SESSION_IDS`.
 const MAX_SESSION_BINDS: usize = 16;
 
+/// Maximum session id length, matching OpenSSH's `AGENT_MAX_SID_LEN`. Session ids are exchange
+/// hash outputs (at most 64 bytes today).
+const MAX_SESSION_ID_LEN: usize = 128;
+
 /// One accepted `session-bind@openssh.com` message.
 #[derive(Debug)]
 struct SessionBind {
@@ -61,6 +65,10 @@ impl SessionBindState {
     fn try_update(&mut self, payload: &[u8]) -> Option<()> {
         let (hostkey_bytes, rest) = read_ssh_string(payload)?;
         let (session_id, rest) = read_ssh_string(rest)?;
+        if session_id.len() > MAX_SESSION_ID_LEN {
+            warn!("session-bind session id too long");
+            return None;
+        }
         let (sig_outer, rest) = read_ssh_string(rest)?;
 
         // The forwarding flag is a required SSH `boolean` (RFC 4251 §5): zero is false, and any
@@ -107,10 +115,6 @@ impl SessionBindState {
         // Keep the list of binds as OpenSSH's agent does: once a connection is bound for
         // authentication (not forwarding) it can't be rebound, and a session id can't move to a
         // different host key.
-        if self.binds.len() >= MAX_SESSION_BINDS {
-            warn!("session-bind exceeds the maximum number of binds");
-            return None;
-        }
         for bind in &self.binds {
             if !bind.is_forwarding {
                 warn!("session-bind after a bind for authentication");
@@ -123,6 +127,10 @@ impl SessionBindState {
                 warn!("session-bind session id already bound to a different host key");
                 return None;
             }
+        }
+        if self.binds.len() >= MAX_SESSION_BINDS {
+            warn!("session-bind exceeds the maximum number of binds");
+            return None;
         }
         self.binds.push(SessionBind {
             host_key: pub_key.key_data().clone(),
@@ -218,7 +226,7 @@ mod tests {
         EcdsaCurve,
     };
 
-    use super::SessionBindState;
+    use super::{SessionBindState, MAX_SESSION_ID_LEN};
     use crate::server::test_common::{
         make_session_bind_payload_ecdsa, make_session_bind_payload_ed25519,
         make_session_bind_payload_host_certificate, make_session_bind_payload_rsa,
@@ -387,6 +395,35 @@ mod tests {
             16,
             true
         ));
+    }
+
+    #[test]
+    fn repeated_bind_is_accepted_at_the_maximum() {
+        let mut state = SessionBindState::default();
+        let keypairs: Vec<_> = (0..16)
+            .map(|_| Ed25519Keypair::random(&mut OsRng))
+            .collect();
+        for (sid, keypair) in (0u8..).zip(&keypairs) {
+            assert!(bind(&mut state, keypair, sid, true));
+        }
+        assert!(bind(&mut state, &keypairs[3], 3, true));
+    }
+
+    #[test]
+    fn oversized_session_id_is_rejected() {
+        let keypair = Ed25519Keypair::random(&mut OsRng);
+        let mut state = SessionBindState::default();
+        assert!(state.parse_and_verify(&make_session_bind_payload_ed25519(
+            &keypair,
+            &[0x01u8; MAX_SESSION_ID_LEN],
+            true
+        )));
+        assert!(!state.parse_and_verify(&make_session_bind_payload_ed25519(
+            &keypair,
+            &[0x02u8; MAX_SESSION_ID_LEN + 1],
+            true
+        )));
+        assert_eq!(state.binds.len(), 1);
     }
 
     #[test]
