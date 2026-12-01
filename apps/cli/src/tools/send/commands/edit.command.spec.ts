@@ -61,7 +61,7 @@ describe("SendEditCommand", () => {
     accountProfileService.hasPremiumFromAnySource$.mockReturnValue(of(false));
     sendService.getFromState.mockResolvedValue(mockSend as any);
     getCommand.run.mockResolvedValue(Response.success(new SendResponse(mockSendView)) as any);
-    sendDecryptionService.decryptSend.mockResolvedValue(mockSendView);
+    sendDecryptionService.decryptSend.mockResolvedValue({ ...mockSendView } as SendView);
 
     command = new SendEditCommand(
       sendService,
@@ -118,7 +118,7 @@ describe("SendEditCommand", () => {
         expect(savedView.authType).toBe(AuthType.Password);
       });
 
-      it("should set authType to None when neither emails nor password provided", async () => {
+      it("should set authType to None when neither emails nor password provided for an unprotected send", async () => {
         const requestData = {
           id: mockSendId,
           type: SendType.Text,
@@ -135,6 +135,54 @@ describe("SendEditCommand", () => {
         expect(response.success).toBe(true);
         const savedView = sendApiService.saveView.mock.calls[0][0];
         expect(savedView.authType).toBe(AuthType.None);
+      });
+
+      it("should preserve the stored password when neither emails nor password provided", async () => {
+        sendDecryptionService.decryptSend.mockResolvedValue({
+          ...mockSendView,
+          authType: AuthType.Password,
+          password: "************",
+          emails: [],
+        } as SendView);
+        // `bw send get` output: `passwordSet` but no `password`.
+        const requestJson = encodeRequest({
+          id: mockSendId,
+          type: SendType.Text,
+          name: "Renamed Send",
+          passwordSet: true,
+        });
+        sendApiService.saveView.mockResolvedValue({ id: mockSendId } as any);
+
+        const response = await command.run(requestJson, {});
+
+        expect(response.success).toBe(true);
+        const [savedView, , plaintextPassword] = sendApiService.saveView.mock.calls[0];
+        expect(savedView.name).toBe("Renamed Send");
+        expect(savedView.authType).toBe(AuthType.Password);
+        expect(savedView.password).toBe("************");
+        expect(plaintextPassword).toBeUndefined();
+      });
+
+      it("should preserve the stored emails when neither emails nor password provided", async () => {
+        sendDecryptionService.decryptSend.mockResolvedValue({
+          ...mockSendView,
+          authType: AuthType.Email,
+          password: null,
+          emails: ["stored@example.com"],
+        } as SendView);
+        const requestJson = encodeRequest({
+          id: mockSendId,
+          type: SendType.Text,
+          name: "Test Send",
+        });
+        sendApiService.saveView.mockResolvedValue({ id: mockSendId } as any);
+
+        const response = await command.run(requestJson, {});
+
+        expect(response.success).toBe(true);
+        const savedView = sendApiService.saveView.mock.calls[0][0];
+        expect(savedView.authType).toBe(AuthType.Email);
+        expect(savedView.emails).toEqual(["stored@example.com"]);
       });
 
       it("should return error when both emails and password provided via CLI", async () => {
