@@ -399,11 +399,16 @@ export class SendApiService implements SendApiServiceAbstraction {
   }
 
   /**
-   * A password-protected edit without a new plaintext password sends `Preserve`, so the SDK keeps
-   * the stored auth and the client never needs the existing hash.
+   * An edit without a new plaintext password sends `Preserve` while the view is password-protected
+   * or still carries its stored password, so the SDK keeps the stored auth and the client never
+   * needs the existing hash. Removing a password requires clearing `sendView.password` (or
+   * {@link removeAuth}); a bare `AuthType.None` is not enough.
    */
   private buildSendAuthEdit(sendView: SendView, plaintextPassword?: string): AuthEdit {
-    if (sendView.authType === AuthType.Password && plaintextPassword == null) {
+    const keepsStoredPassword =
+      sendView.authType === AuthType.Password ||
+      (sendView.authType !== AuthType.Email && sendView.password != null);
+    if (keepsStoredPassword && plaintextPassword == null) {
       return { type: "preserve" };
     }
     return { type: "set", auth: this.buildSendAuth(sendView, plaintextPassword) };

@@ -76,8 +76,6 @@ export class SendEditCommand {
       req.authType = AuthType.Email;
     } else if (hasPassword) {
       req.authType = AuthType.Password;
-    } else {
-      req.authType = AuthType.None;
     }
 
     if (!req.id) {
@@ -105,7 +103,16 @@ export class SendEditCommand {
 
     const activeUserId = await firstValueFrom(this.accountService.activeAccount$.pipe(getUserId));
     let sendView = await this.sendDecryptionService.decryptSend(send, activeUserId);
+    const { authType: storedAuthType, emails: storedEmails, password: storedPassword } = sendView;
     sendView = SendResponse.toView(req, sendView);
+
+    // `bw send get` never prints the password, so a request without a password or emails keeps the
+    // stored protection. Removing it is the job of `bw send remove-password`.
+    if (!hasEmails && !hasPassword) {
+      sendView.authType = storedAuthType ?? AuthType.None;
+      sendView.emails = storedEmails ?? [];
+      sendView.password = storedPassword;
+    }
 
     try {
       // A null password preserves the existing one. File contents are immutable after create.

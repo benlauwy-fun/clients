@@ -163,6 +163,28 @@ describe("SendApiService", () => {
       expect(auth).toEqual({ type: "preserve" });
     });
 
+    it("emits `AuthEdit::Preserve` when an edit reports no auth type but keeps the stored password", async () => {
+      const existingId = Utils.newGuid();
+      const view = textView({ id: existingId, authType: AuthType.None, password: "************" });
+      const send = sendResolvingTo(view, existingId);
+
+      await service.save([send, mock<EncArrayBuffer>()]);
+
+      const request = sendsClient.edit.mock.calls[0][1] as SendEditRequest;
+      expect(request.auth).toEqual({ type: "preserve" });
+    });
+
+    it("emits `AuthEdit::Set` none when an edit clears the stored password", async () => {
+      const existingId = Utils.newGuid();
+      const view = textView({ id: existingId, authType: AuthType.None, password: null });
+      const send = sendResolvingTo(view, existingId);
+
+      await service.save([send, mock<EncArrayBuffer>()]);
+
+      const request = sendsClient.edit.mock.calls[0][1] as SendEditRequest;
+      expect(request.auth).toEqual({ type: "set", auth: { type: "none" } });
+    });
+
     it("throws when a password-protected create has no plaintext password", async () => {
       const view = textView({ authType: AuthType.Password });
       const send = sendResolvingTo(view, null);
