@@ -270,8 +270,21 @@ export declare namespace autostart {
 }
 
 export declare namespace autotype_mvp {
-  export function getForegroundWindowTitle(): string
-  export function typeInput(input: Array<number>, keyboardShortcut: Array<string>): void
+  /** The application that owns the foreground window, resolved from its process. */
+  export interface ActiveApp {
+    /** Human-readable name for the app (e.g. `Google Chrome`). */
+    displayName: string
+    /** File name of the app's executable (e.g. `chrome.exe`). */
+    executableName: string
+    /** Normalized path to the app's executable. */
+    path: string
+    /** OS-dependent unique ID of the active window. */
+    id: number
+    /** Process ID of the app. */
+    pid: number
+  }
+  export function getActiveApp(): ActiveApp
+  export function typeInput(expectedApp: ActiveApp, input: Array<number>, keyboardShortcut: Array<string>): void
 }
 
 export declare namespace biometrics {

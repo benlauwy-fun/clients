@@ -35,6 +35,7 @@ import { LogService } from "@bitwarden/logging";
 import { UserId } from "@bitwarden/user-core";
 
 import { AutotypeConfig } from "../models/autotype-config";
+import { AutotypeActiveApp } from "../models/autotype-request";
 import { AutotypeVaultData } from "../models/autotype-vault-data";
 import { DEFAULT_KEYBOARD_SHORTCUT } from "../models/main-autotype-keyboard-shortcut";
 
@@ -47,6 +48,36 @@ export const AUTOTYPE_ENABLED = new KeyDefinition<boolean | null>(
 );
 
 export type Result<T, E = Error> = [E, null] | [null, T];
+
+const AUTOTYPE_URI_PREFIX = "apptitle://";
+
+// Rejects empty and very short application names, which would pair a login
+// with applications the user did not intend.
+const MIN_APP_NAME_LENGTH = 3;
+
+const EXECUTABLE_EXTENSION = ".exe";
+
+function normalizeAppName(name: string | null | undefined): string {
+  return (name ?? "").trim().toLowerCase();
+}
+
+function isValidAppName(name: string): boolean {
+  return name.length >= MIN_APP_NAME_LENGTH;
+}
+
+/**
+ * @return the normalized names that identify the active application: its
+ * display name, its executable file name, and the executable name without
+ * the `.exe` extension.
+ */
+function getActiveAppNames(activeApp: AutotypeActiveApp): Set<string> {
+  const executableName = normalizeAppName(activeApp.executableName);
+  const names = [normalizeAppName(activeApp.displayName), executableName];
+  if (executableName.endsWith(EXECUTABLE_EXTENSION)) {
+    names.push(executableName.slice(0, -EXECUTABLE_EXTENSION.length));
+  }
+  return new Set(names.filter(isValidAppName));
+}
 
 /*
   Valid windows shortcut keys: Control, Alt, Super, Shift, letters A - Z
@@ -118,8 +149,8 @@ export class DesktopAutotypeMvpService implements OnDestroy {
       return;
     }
 
-    ipc.autofill.autotypeMvp.listenRequest(async (windowTitle, callback) => {
-      const possibleCiphers = await this.matchCiphersToWindowTitle(windowTitle);
+    ipc.autofill.autotypeMvp.listenRequest(async (activeApp, callback) => {
+      const possibleCiphers = await this.matchCiphersToActiveApp(activeApp);
       const firstCipher = possibleCiphers?.at(0);
       const [error, vaultData] = getAutotypeVaultData(firstCipher);
       callback(error, vaultData);
@@ -207,9 +238,19 @@ export class DesktopAutotypeMvpService implements OnDestroy {
     await this.autotypeKeyboardShortcut.update(() => keyboardShortcut);
   }
 
-  async matchCiphersToWindowTitle(windowTitle: string): Promise<CipherView[]> {
-    const URI_PREFIX = "apptitle://";
-    windowTitle = windowTitle.toLowerCase();
+  /**
+   * Returns the logins paired with the active application. A login is paired
+   * when one of its `apptitle://<name>` URIs names the application's executable
+   * (e.g. `chrome` or `chrome.exe`) or its display name (e.g. `Google Chrome`).
+   *
+   * The comparison is exact and case-insensitive. The window title is never
+   * used, because any web page or document name can set it.
+   */
+  async matchCiphersToActiveApp(activeApp: AutotypeActiveApp): Promise<CipherView[]> {
+    const appNames = getActiveAppNames(activeApp);
+    if (appNames.size === 0) {
+      return [];
+    }
 
     const ciphers = await firstValueFrom(
       this.accountService.activeAccount$.pipe(
@@ -225,13 +266,13 @@ export class DesktopAutotypeMvpService implements OnDestroy {
         c.login?.password &&
         c.deletedDate == null &&
         c.login?.uris.some((u) => {
-          if (u.uri?.indexOf(URI_PREFIX) !== 0) {
+          if (u.uri?.indexOf(AUTOTYPE_URI_PREFIX) !== 0) {
             return false;
           }
 
-          const uri = u.uri.substring(URI_PREFIX.length).toLowerCase();
+          const appName = normalizeAppName(u.uri.substring(AUTOTYPE_URI_PREFIX.length));
 
-          return windowTitle.indexOf(uri) > -1;
+          return isValidAppName(appName) && appNames.has(appName);
         })
       );
     });

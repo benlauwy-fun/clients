@@ -336,90 +336,105 @@ describe("DesktopAutotypeMvpService", () => {
     });
   });
 
-  describe("matchCiphersToWindowTitle", () => {
-    it("should match ciphers with matching apptitle URIs", async () => {
-      const mockCiphers = [
-        {
-          login: {
-            username: "user1",
-            password: "pass1",
-            uris: [{ uri: "apptitle://notepad" }],
-          },
-          deletedDate: null,
-        },
-        {
-          login: {
-            username: "user2",
-            password: "pass2",
-            uris: [{ uri: "apptitle://chrome" }],
-          },
-          deletedDate: null,
-        },
-      ];
+  describe("matchCiphersToActiveApp", () => {
+    const notepad = { displayName: "Notepad", executableName: "notepad.exe" };
+    const chrome = { displayName: "Google Chrome", executableName: "chrome.exe" };
 
-      cipherViewsSubject.next(mockCiphers);
+    const loginFor = (uri: string, overrides: any = {}) => ({
+      login: {
+        username: "user1",
+        password: "pass1",
+        uris: [{ uri }],
+      },
+      deletedDate: null,
+      ...overrides,
+    });
 
-      const result = await service.matchCiphersToWindowTitle("Notepad - Document.txt");
+    it("should match ciphers paired with the active app's executable", async () => {
+      cipherViewsSubject.next([
+        loginFor("apptitle://notepad"),
+        { ...loginFor("apptitle://chrome"), login: { ...loginFor("").login, username: "user2" } },
+      ]);
+
+      const result = await service.matchCiphersToActiveApp(notepad);
 
       expect(result).toHaveLength(1);
       expect(result[0].login.username).toBe("user1");
     });
 
-    it("should filter out deleted ciphers", async () => {
-      const mockCiphers = [
-        {
-          login: {
-            username: "user1",
-            password: "pass1",
-            uris: [{ uri: "apptitle://notepad" }],
-          },
-          deletedDate: new Date(),
-        },
-      ];
+    it("should match the executable file name and the display name", async () => {
+      cipherViewsSubject.next([
+        loginFor("apptitle://notepad.exe"),
+        loginFor("apptitle://Google Chrome"),
+      ]);
 
-      cipherViewsSubject.next(mockCiphers);
+      expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(1);
+      expect(await service.matchCiphersToActiveApp(chrome)).toHaveLength(1);
+    });
 
-      const result = await service.matchCiphersToWindowTitle("Notepad");
+    it("should not match an app whose window title contains the paired name", async () => {
+      // A web page titled "notepad" in a browser must not get the Notepad login.
+      cipherViewsSubject.next([loginFor("apptitle://notepad")]);
+
+      const result = await service.matchCiphersToActiveApp(chrome);
 
       expect(result).toHaveLength(0);
+    });
+
+    it("should not match on a substring of the app name", async () => {
+      cipherViewsSubject.next([loginFor("apptitle://note"), loginFor("apptitle://chrome.ex")]);
+
+      expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(0);
+      expect(await service.matchCiphersToActiveApp(chrome)).toHaveLength(0);
+    });
+
+    it.each(["apptitle://", "apptitle://   ", "apptitle://ab"])(
+      "should never match an empty or short URI value (%s)",
+      async (uri) => {
+        cipherViewsSubject.next([loginFor(uri)]);
+
+        expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(0);
+        expect(
+          await service.matchCiphersToActiveApp({ displayName: "ab", executableName: "ab.exe" }),
+        ).toHaveLength(0);
+      },
+    );
+
+    it("should not match when the active app has no usable name", async () => {
+      cipherViewsSubject.next([loginFor("apptitle://notepad")]);
+
+      const result = await service.matchCiphersToActiveApp({ displayName: "", executableName: "" });
+
+      expect(result).toHaveLength(0);
+    });
+
+    it("should ignore URIs without the apptitle prefix", async () => {
+      cipherViewsSubject.next([loginFor("https://notepad")]);
+
+      expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(0);
+    });
+
+    it("should filter out deleted ciphers", async () => {
+      cipherViewsSubject.next([loginFor("apptitle://notepad", { deletedDate: new Date() })]);
+
+      expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(0);
     });
 
     it("should filter out ciphers without username or password", async () => {
-      const mockCiphers = [
+      cipherViewsSubject.next([
         {
-          login: {
-            username: null,
-            password: "pass1",
-            uris: [{ uri: "apptitle://notepad" }],
-          },
-          deletedDate: null,
+          ...loginFor("apptitle://notepad"),
+          login: { ...loginFor("apptitle://notepad").login, username: null },
         },
-      ];
+      ]);
 
-      cipherViewsSubject.next(mockCiphers);
-
-      const result = await service.matchCiphersToWindowTitle("Notepad");
-
-      expect(result).toHaveLength(0);
+      expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(0);
     });
 
     it("should perform case-insensitive matching", async () => {
-      const mockCiphers = [
-        {
-          login: {
-            username: "user1",
-            password: "pass1",
-            uris: [{ uri: "apptitle://NOTEPAD" }],
-          },
-          deletedDate: null,
-        },
-      ];
+      cipherViewsSubject.next([loginFor("apptitle://NOTEPAD")]);
 
-      cipherViewsSubject.next(mockCiphers);
-
-      const result = await service.matchCiphersToWindowTitle("notepad - document.txt");
-
-      expect(result).toHaveLength(1);
+      expect(await service.matchCiphersToActiveApp(notepad)).toHaveLength(1);
     });
   });
 
